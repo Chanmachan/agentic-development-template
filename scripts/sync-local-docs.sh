@@ -18,7 +18,7 @@
 #
 # 注意:
 #   - tasks/ はコピーせず分岐元への symlink を張る（分岐元 1 本が canonical）。
-#   - docs は分岐元が canonical。worktree 側の同名ファイルは上書きされる。
+#   - docs は分岐元が canonical。worktree で追跡中のファイルは写さない。
 #   - 追加・上書きのみ（mirror ではない）。分岐元で削除されたファイルは worktree 側に残る。
 #   - 同期後、ignore されていないファイルが無いか git status で安全確認する（末尾の警告）。
 
@@ -60,21 +60,50 @@ PATHS=(
 
 # 件数は「同期対象として選ばれた数」(dry-run では実コピーしないが選択数を表示)。
 matched=0
+SYNC_TMP=""
+trap '[ -z "$SYNC_TMP" ] || rm -rf "$SYNC_TMP"' EXIT
+
+tracked_in_dst() {
+  git --literal-pathspecs -C "$DST" ls-files -z -- "$1" | tr -dc '\0' | wc -c | tr -d ' '
+}
+
+copy_entry() {
+  local item="$1" rel="${2%/}"
+  if [ -d "$SRC/$rel" ] && { [ ! -L "$SRC/$rel" ] || [ "$rel" = "$item" ]; }; then
+    if [ "$(tracked_in_dst "$rel")" -gt 0 ]; then
+      echo "    $rel/ には追跡中のファイルがあるので、フォルダごと写しません"
+      return 0
+    fi
+    mkdir -p "$DST/$rel"
+    cp -R "$SRC/$rel/." "$DST/$rel/"
+    return 0
+  fi
+  mkdir -p "$DST/$(dirname "$rel")"
+  if [ -L "$SRC/$rel" ] && [ "$rel" != "$item" ]; then
+    ln -sfn "$(readlink "$SRC/$rel")" "$DST/$rel"
+  else
+    cp "$SRC/$rel" "$DST/$rel"
+  fi
+}
+
 # 空配列 + `set -u` は bash 3.2 (macOS 既定) で "unbound variable" となり worktree で
 # 即クラッシュするため、要素がある場合のみループする。
 if [ ${#PATHS[@]} -gt 0 ]; then
+  DST_INDEX="$(git -C "$DST" rev-parse --absolute-git-dir)/index"
+  SYNC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-local-docs.XXXXXX")"
   for p in "${PATHS[@]}"; do
     if [ ! -e "$SRC/$p" ]; then
       continue  # 分岐元に無いものはスキップ
     fi
     echo "  + $p"
+    tracked="$(tracked_in_dst "$p")"
+    [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
     if [ "$DRY_RUN" -eq 0 ]; then
-      mkdir -p "$DST/$(dirname "$p")"
-      if [ -d "$SRC/$p" ]; then
-        cp -R "$SRC/$p/." "$DST/$p/"
-      else
-        cp "$SRC/$p" "$DST/$p"
-      fi
+      GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
+        ls-files --others -z -- "$p" >"$SYNC_TMP/list"
+      while IFS= read -r -d '' f; do
+        copy_entry "$p" "$f"
+      done <"$SYNC_TMP/list"
     fi
     matched=$((matched + 1))
   done
