@@ -106,13 +106,12 @@ description: Use before starting non-trivial implementation work — anything to
 
 ### 5. 実装中の計画更新
 
-- 計画と実態が乖離したら、コードを書く前に該当 todo ファイルを更新する
-- 設計・範囲・受け入れることが変わるなら計画を直して再承認。事実や進み具合が変わっただけなら記録だけを直す
-- 「メモリに保存」ではなく todo ファイルを更新するのが原則 (現在の会話のスコープなので)
+- 計画と実態が乖離したら、コードを書く前に直す。設計・範囲・受け入れることが変わるなら計画を直して再承認。事実や進み具合が変わっただけなら記録だけを直す
+- 「メモリに保存」ではなく計画か記録を更新するのが原則 (現在の会話のスコープなので)
 
 ## Delegating to planner subagent
 
-調査範囲が広い / 設計案を複数比較したい場合は `planner` subagent に委譲する。planner は Read / Grep / Glob / Bash のみを持ち Write / Edit を持たないため、誤って実装に手を出さない保証がある。
+調査範囲が広い / 設計案を複数比較したい場合は `planner` subagent に委譲する。planner は Read / Grep / Glob / Bash のみを持ち Write / Edit を持たないため、誤って実装に手を出さない保証がある。planner は「計画」と「調べ」を 1 つの応答で返すので、呼び出した側が `tasks/<id>-todo.md` と `tasks/<id>-notes.md` に分けて書く。
 
 ## Anti-patterns
 

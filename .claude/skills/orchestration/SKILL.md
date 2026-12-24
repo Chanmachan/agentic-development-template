@@ -50,10 +50,10 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 
 ## `/clear` の前と後
 
-- **前**: 記録 (`tasks/<id>-notes.md`。無ければ todo) の先頭の「再開メモ」に、ユーザの答えの原文と時刻・最後の commit・次の一手・待っている物を書く。worker や subagent が動いていない状態で区切る。
+- **前**: 記録 (`tasks/<id>-notes.md`。無ければ todo) の先頭の「再開メモ」に、最後の commit・次の一手・待っている物を書く。ユーザの答えの原文と時刻は「承認」の節に書く。worker や subagent が動いていない状態で区切る。
 - **後**: `bash scripts/sync-tasks.sh inflight` でタスクを特定し、記録 (無ければ todo) を `grep -n '^#'` で節の場所を見てから、再開メモと承認の節、次の一手に要る節だけを読む。承認済みの計画は立て直さず、計画のレビュー (CLAUDE.md の Workflow phase 2) もやり直さない。実装の diff のレビューは省かない。
 - 再開メモは書いた時点の写し。`git status`・`git worktree list`・PR の状態と食い違えば実物を正とし、メモを直す。
-- 計画の承認も、原文が記録に無ければ取り直す。計画以外の承認は、原文が記録にあっても取り直す (PM が取り次いだ返事を除く)。
+- 計画の承認も、原文が記録 (無ければ todo) に無ければ取り直す。計画以外の承認は、原文があっても取り直す (PM が取り次いだ返事を除く)。
 
 ## worker brief
 

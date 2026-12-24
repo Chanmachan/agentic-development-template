@@ -39,17 +39,20 @@ allowed-tools: Bash, Read, Edit, Write
    - 確かめた後に remote の枝だけを消す。台帳の `branch` ではなく PR の `headRefName` を使う。消す前に `git ls-remote origin refs/heads/<headRefName>` の sha を見る。PR の `headRefOid` と同じなら `git push origin --delete <headRefName>`。空なら削除済みとして進む。違えば (merge 後に同名の枝で作業が始まっている) 消さずに残して報告する。
 
 4. **記録を done/ へ写す**（self-contained に）
+   - 記録のパスは、台帳の `todo` の末尾 `-todo.md` を `-notes.md` に替えた物(親の todo を共有する子スライスでは、親の記録になる)。ファイルが無ければ、記録の無いタスクとして todo だけを扱う。
    - `tasks/done/<task-id>.md` が既に在れば上書きせず開き、足りない分だけ足す。
-   - 無ければ、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果 / 承認の原文)と、計画 (todo) の内容、記録 (`tasks/<task-id>-notes.md`) の「承認」「レビューの採否」「着地で残す物」を書く。記録の無いタスクは todo の内容だけでよい。指示書は写さない。
-   - todo を別の task と共有しているとき(子スライスが親の todo を指す場合)は、完了サマリと、親の計画と記録の中の**該当スライスの節だけ**を写す。
-   - done を開き直し、完了サマリと写した節が在ることを確かめる。確かめるまで手順 5 に進まない。
+   - 無ければ、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果 / 承認の原文。記録の「着地で残す物」が空ならここで埋める)と、計画 (todo) と記録の**全文**を書く。節を選んで落とさない。
+   - 指示書は写さない。指示書にしか無い決めごとがあれば、完了サマリに書く。
+   - todo を別の task と共有しているとき(子スライスが親の todo を指す場合)は、完了サマリと、計画と記録の中の**該当スライスの節だけ**を写す。ただし同じ `todo` を指す未完の行がほかに無ければ(この task が最後)、どの `tasks/done/` にもまだ無い節も全部写す。
+   - done を開き直し、計画と記録の見出し(`grep -n '^#'`)を 1 つずつ突き合わせて、写すはずの節が全部在ることを確かめる。確かめるまで手順 5 に進まない。
 
 5. **台帳(tasks.jsonl)を done に更新し、元の計画・記録・指示書を消す**
    - `bash scripts/sync-tasks.sh upsert <task-id> status=done branch=null done=tasks/done/<task-id>.md updated=<今日の日付> note="MERGED <日付> PR#<pr> squash (<merge commit 短縮>)"`
    - `updated` は今日の日付(`YYYY-MM-DD`)。
-   - 台帳の中に、同じ `todo` を指す `status` が done でない別の行があれば、その todo と記録を残す。無ければ消す対象にする。
+   - 台帳の中に、同じ `todo` を指す `status` が done でない別の行があれば、その todo と記録(手順 4 のパス)を残す。無ければ消す対象にする。
    - この task の指示書は、`tasks/` の直下で名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする(別の id の todo を巻き込まない)。
-   - 消す前に、対象のファイル名を `grep -rnF '<ファイル名>' tasks/ --exclude-dir=done` で探す。消す対象どうし以外の、未完のタスクのファイルから参照されていれば残して報告する。
+   - 消す前に、対象のファイル名を `grep -rnF '<ファイル名>' tasks/ --exclude-dir=done` で探す。台帳の自分の行と、消す対象どうしの参照は無視する。`tasks/backlog.md` と `tasks/reference/` からの参照は `tasks/done/<task-id>.md` に書き換える。
+   - 未完のタスクのファイルや行から参照されている物は、消さずに残し、パスを台帳の `note` に足して報告する。
    - `tasks/` は git 管理外で、消すと戻せない。迷ったら残して報告する。
    - 最後に `bash scripts/sync-tasks.sh upsert <task-id> todo=null`。先に `todo=null` にすると途中で止まったとき消す対象が分からなくなる。
 

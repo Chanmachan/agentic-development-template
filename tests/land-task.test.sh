@@ -19,6 +19,20 @@ MEMORY_NAMES=(
   git-commit-no-tail-pipe
 )
 
+PROCEDURE_STRINGS=(
+  '記録のパスは、台帳の `todo` の末尾 `-todo.md` を `-notes.md` に替えた物'
+  '計画 (todo) と記録の**全文**を書く。節を選んで落とさない。'
+  '指示書は写さない。'
+  'どの `tasks/done/` にもまだ無い節も全部写す'
+  'done を開き直し、計画と記録の見出し'
+  '確かめるまで手順 5 に進まない'
+  'その todo と記録(手順 4 のパス)を残す'
+  '名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする'
+  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done` で探す'
+  '未完のタスクのファイルや行から参照されている物は、消さずに残し'
+  '迷ったら残して報告する'
+)
+
 extract_procedure_block() {
   local path="$1"
   awk '/^## 手順$/,/^## 使い方$/ { if ($0 ~ /^## 使い方$/) exit; print }' "$path"
@@ -187,11 +201,14 @@ check_file() {
     bad "$rel: could not find landing/brief order anchors in 手順 (landing=$landing_line status=done=$status_done_proc_line brief=$brief_line todo=null=$null_proc_line)"
   fi
 
-  if echo "$proc" | grep -q '指示書は写さない'; then
-    ok "$rel: 手順 mentions 指示書は写さない"
-  else
-    bad "$rel: 手順 missing 指示書は写さない"
-  fi
+  local s
+  for s in "${PROCEDURE_STRINGS[@]}"; do
+    if echo "$proc" | grep -qF -e "$s"; then
+      ok "$rel: 手順 contains: ${s:0:48}…"
+    else
+      bad "$rel: 手順 missing: $s"
+    fi
+  done
 
   local name
   for name in "${MEMORY_NAMES[@]}"; do
