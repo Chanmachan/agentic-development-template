@@ -12,7 +12,8 @@
 #   - is_secret_path    : secrets only. Used to block READS and shell access —
 #     reading tsconfig.json is legitimate, reading .env is a leak.
 
-# Config/integrity files whose EDIT we refuse (substring match on full path).
+# Config/integrity files whose EDIT we refuse (case-insensitive
+# substring match on full path).
 PROTECTED_PATTERNS=(
   ".eslintrc"
   "eslint.config"
@@ -75,11 +76,43 @@ PROTECTED_PATTERNS=(
 )
 
 # Normalize a path so trivial variants can't dodge exact-match checks:
-# strip trailing slashes (".env/") and trailing whitespace (".env ").
+# strip trailing slashes (".env/") and trailing whitespace (".env "), then
+# lexically fold repeated slashes, "." and ".." segments.
 _normalize_path() { # $1=path -> echoes normalized
-  local fp="$1"
-  while [ "${fp%/}" != "$fp" ]; do fp="${fp%/}"; done
-  fp="${fp%"${fp##*[![:space:]]}"}"
+  local rest root="" out="" seg
+  rest="$(_strip_path_tail "$1")"
+  [ -z "$rest" ] && return 0
+  case "$rest" in /*) root="/" ;; esac
+  while [ -n "$rest" ]; do
+    seg="${rest%%/*}"
+    case "$rest" in
+      */*) rest="${rest#*/}" ;;
+      *) rest="" ;;
+    esac
+    case "$seg" in
+      '' | .) ;;
+      ..)
+        case "$out" in
+          '') if [ -z "$root" ]; then out=".."; fi ;;
+          .. | */..) out="$out/.." ;;
+          */*) out="${out%/*}" ;;
+          *) out="" ;;
+        esac
+        ;;
+      *) out="${out:+$out/}$seg" ;;
+    esac
+  done
+  out="$root$out"
+  _strip_path_tail "${out:-.}"
+}
+
+_strip_path_tail() {
+  local fp="$1" prev=""
+  while [ "$fp" != "$prev" ]; do
+    prev="$fp"
+    fp="${fp%/}"
+    fp="${fp%"${fp##*[![:space:]]}"}"
+  done
   printf '%s' "$fp"
 }
 
@@ -123,7 +156,7 @@ is_secret_path() { # $1=path
 
 # True (0) if editing this path must be refused (config integrity OR secret).
 is_protected_path() { # $1=path
-  local fp base base_lc pattern
+  local fp base base_lc pattern nocase=off matched=1
   fp="$(_normalize_path "$1")"
   [ -z "$fp" ] && return 1
   base="${fp##*/}"
@@ -139,10 +172,13 @@ is_protected_path() { # $1=path
     *.example | *.sample | *.template) return 1 ;;
   esac
 
+  if shopt -q nocasematch; then nocase=on; fi
+  shopt -s nocasematch
   for pattern in "${PROTECTED_PATTERNS[@]}"; do
     case "$fp" in
-      *"$pattern"*) return 0 ;;
+      *"$pattern"*) matched=0; break ;;
     esac
   done
-  return 1
+  [ "$nocase" = on ] || shopt -u nocasematch
+  return "$matched"
 }

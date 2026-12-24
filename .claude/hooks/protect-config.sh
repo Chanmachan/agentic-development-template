@@ -26,8 +26,8 @@ if [ "$LIB_RC" -ne 0 ] || ! declare -F is_protected_path >/dev/null 2>&1; then
   exit 2
 fi
 
-# Block Write/Edit/MultiEdit on lint/type/format/build configs, secrets, lockfiles,
-# and version pins. Intent: "Fix the code, not the config." — never silence errors
+# Block Write/Edit/MultiEdit/NotebookEdit/apply_patch on lint/type/format/build
+# configs, secrets, lockfiles, and version pins. Intent: "Fix the code, not the config." — never silence errors
 # by loosening config; never edit machine-managed files.
 #
 # Classification is delegated to is_protected_path() (scripts/lib/protected.sh),
@@ -39,12 +39,54 @@ fi
 #   3. PROTECTED_PATTERNS substring → block (configs, lockfiles, version pins)
 #   4. otherwise → allow
 
-INPUT="$(cat)"
-FILE_PATH="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)" || FILE_PATH=""
-
-if is_protected_path "$FILE_PATH"; then
-  echo "BLOCKED: $FILE_PATH is a protected config/secret file. Fix the code, not the config." >&2
+if ! command -v jq >/dev/null 2>&1; then
+  echo "BLOCKED: jq is required to inspect the edit target; failing closed." >&2
   exit 2
 fi
+
+INPUT="$(cat)"
+TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)" || TOOL_NAME=""
+FILE_PATHS="$(printf '%s' "$INPUT" | jq -r '
+  .tool_input | (.file_path, .path, .notebook_path) | select(. != null)
+' 2>/dev/null)" || FILE_PATHS=""
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd | strings' 2>/dev/null)" || CWD=""
+PATCH_PATHS="$(printf '%s' "$INPUT" | jq -r '
+  def patch_ops:
+    reduce split("\n")[] as $raw ({update: false, ops: []};
+      (if .update then $raw else ($raw | sub("^\\s+"; "")) end | sub("\\s+$"; "")) as $line
+      | ($line | capture("^\\*\\*\\* (?<op>Add File|Delete File|Update File): (?<path>.+)$") // null) as $header
+      | if $header then .update = ($header.op == "Update File") | .ops += [$header]
+        elif .update and ($line | startswith("*** Move to: ")) then .ops += [{op: "Move to", path: $line[13:]}]
+        elif .update and $line != "*** End of File" and ($line | test("^[^\\s+@-]")) then .update = false
+        else . end
+    ) | .ops;
+  .tool_name as $tool
+  | .tool_input.command
+  | strings
+  | select($tool == "apply_patch" or ($tool == "Bash" and contains("*** Begin Patch")))
+  | patch_ops[].path
+' 2>/dev/null)" || PATCH_PATHS=""
+
+if [ "$TOOL_NAME" = "apply_patch" ] && [ -z "$PATCH_PATHS" ]; then
+  echo "BLOCKED: could not find any file path in the apply_patch input; failing closed." >&2
+  exit 2
+fi
+
+NL=$'\n'
+REMAINING="$FILE_PATHS$NL$PATCH_PATHS$NL"
+while [ -n "$REMAINING" ]; do
+  FILE_PATH="${REMAINING%%"$NL"*}"
+  REMAINING="${REMAINING#*"$NL"}"
+  [ -z "$FILE_PATH" ] && continue
+  RESOLVED="$FILE_PATH"
+  case "$FILE_PATH" in
+    /*) ;;
+    *) [ -z "$CWD" ] || RESOLVED="$CWD/$FILE_PATH" ;;
+  esac
+  if is_protected_path "$RESOLVED"; then
+    echo "BLOCKED: $FILE_PATH is a protected config/secret file. Fix the code, not the config." >&2
+    exit 2
+  fi
+done
 
 exit 0

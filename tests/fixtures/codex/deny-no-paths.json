@@ -1,0 +1,14 @@
+{
+  "session_id": "dummy-session",
+  "turn_id": "dummy-turn",
+  "transcript_path": "/dummy/transcript.jsonl",
+  "cwd": "/repo",
+  "hook_event_name": "PreToolUse",
+  "model": "dummy-model",
+  "permission_mode": "default",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** End Patch"
+  },
+  "tool_use_id": "dummy-tool-use"
+}

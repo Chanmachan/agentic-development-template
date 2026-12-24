@@ -524,6 +524,110 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
   unset HOOK_PROFILE SUGGEST_COMPACT_STATE_DIR
 done
 
+PL_REPO="$TMP/pl-repo"
+PL_OUT="$TMP/pl-outside"
+PL_BIN="$TMP/pl-bin"
+mkdir -p "$PL_REPO/sub/deep" "$PL_OUT" "$PL_BIN"
+git -C "$PL_REPO" init -q
+PL_REPO="$(cd -P "$PL_REPO" && pwd -P)"
+for f in a.ts b.ts "sp ace.ts" -dash.ts sub/a.ts sub/only.ts; do echo 'const x=1' >"$PL_REPO/$f"; done
+echo 'const y=2' >"$PL_OUT/escape.ts"
+ln -s "$PL_OUT/escape.ts" "$PL_REPO/link.ts"
+cat >"$PL_BIN/biome" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+SH
+cat >"$PL_BIN/oxlint" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+[ "$1" = "--fix" ] && exit 0
+printf '%s\n' "$1" >>"$PL_LOG"
+[ -n "${PL_QUIET:-}" ] || printf 'diag:%s\n' "$1"
+SH
+chmod +x "$PL_BIN/biome" "$PL_BIN/oxlint"
+export PL_LOG="$TMP/pl.log"
+
+run_pl() {
+  : >"$PL_LOG"
+  OUT="$(cd "${3:-$PL_REPO}" && printf '%s' "$2" | PATH="$PL_BIN:$PATH" bash "$REPO_ROOT/$1" 2>/dev/null)"
+  RC=$?
+  LINTED="$(sed "s|^$PL_REPO/||" "$PL_LOG" | tr '\n' ',')"
+}
+patch_json() {
+  jq -n --arg cwd "$1" --arg body "$2" \
+    '{cwd: $cwd, tool_name: "apply_patch", tool_input: {command: "*** Begin Patch\n\($body)\n*** End Patch"}}'
+}
+expect_linted() {
+  { [ "$RC" -eq 0 ] && [ "$LINTED" = "$2" ]; } && ok "$1" \
+    || bad "$1: expected '$2', rc=$RC linted='$LINTED' out=$OUT"
+}
+
+for HOOK in .claude/hooks/post-lint.sh .codex/hooks/post-lint.sh; do
+  echo "$HOOK"
+
+  run_pl "$HOOK" "$(jq -n --arg f "$PL_REPO/a.ts" '{tool_input: {file_path: $f}}')"
+  expect_linted "file_path is linted" "a.ts,"
+  run_pl "$HOOK" "$(jq -n --arg f "$PL_REPO/a.ts" '{tool_input: {path: $f}}')"
+  expect_linted "path is linted" "a.ts,"
+  run_pl "$HOOK" '{"tool_name":"Bash","tool_input":{"command":"pwd"}}'
+  expect_linted "plain shell lints nothing" ""
+
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Add File: a.ts\n+x\n*** Update File: b.ts\n@@\n-x\n+y')"
+  expect_linted "added and updated files are linted" "a.ts,b.ts,"
+  [ "$(printf '%s' "$OUT" | jq -s 'length')" = 1 ] && ok "diagnostics come as one JSON document" \
+    || bad "expected one JSON document, out=$OUT"
+  ctx="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')"
+  { [ "$(printf '%s\n' "$ctx" | wc -l | tr -d ' ')" = 2 ] \
+    && [ "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.hookEventName')" = PostToolUse ] \
+    && printf '%s\n' "$ctx" | grep -q '^diag:.*/a\.ts$' && printf '%s\n' "$ctx" | grep -q '^diag:.*/b\.ts$'; } \
+    && ok "diagnostics cover both files" || bad "both files should be reported, out=$OUT"
+
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Update File: a.ts\n*** Move to: b.ts\n@@\n-x\n+y')"
+  expect_linted "rename lints the destination only" "b.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Update File: a.ts\n *** Move to: b.ts\n-x\n+y')"
+  expect_linted "indented move line is context, not a rename" "a.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Update File: a.ts\n@@\n *** Update File: b.ts\n-x\n+y')"
+  expect_linted "indented header inside an update is context" "a.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Add File: a.ts\n+x\n  *** Update File: b.ts\n@@\n-x\n+y')"
+  expect_linted "indented header after an add is a header" "a.ts,b.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Delete File: a.ts\n*** Update File: b.ts\n@@\n-x\n+y')"
+  expect_linted "deleted file is not linted" "b.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'  *** Update File: sp ace.ts \r\n@@\r\n-x\r\n+y\r')"
+  expect_linted "path with a space, indent and CR is linted" "sp ace.ts,"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Update File: -dash.ts\n@@\n-x\n+y')"
+  expect_linted "dash-prefixed path is not passed as an option" "-dash.ts,"
+
+  run_pl "$HOOK" "$(patch_json "$PL_REPO/sub" $'*** Update File: a.ts\n@@\n-x\n+y')"
+  expect_linted "relative path resolves against the payload cwd" "sub/a.ts,"
+  run_pl "$HOOK" '{"cwd":"'"$PL_REPO"'/sub","tool_input":{"file_path":"a.ts"}}'
+  expect_linted "relative file_path resolves against the payload cwd" "sub/a.ts,"
+  for cwd in '' /no/such/dir "$PL_REPO/a.ts"; do
+    run_pl "$HOOK" "$(patch_json "$cwd" $'*** Update File: only.ts\n@@\n-x\n+y')" "$PL_REPO/sub"
+    expect_linted "cwd '${cwd#"$PL_REPO"/}' falls back to the process cwd" "sub/only.ts,"
+  done
+  run_pl "$HOOK" "$(patch_json x $'*** Update File: only.ts\n@@\n-x\n+y' | jq 'del(.cwd)')" "$PL_REPO/sub"
+  expect_linted "absent cwd falls back to the process cwd" "sub/only.ts,"
+
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" "*** Update File: $PL_OUT/escape.ts"$'\n@@\n-x\n+y\n*** Update File: link.ts\n@@\n-x\n+y\n*** Update File: missing/x.ts\n@@\n-x\n+y\n*** Update File: notes.md\n@@\n-x\n+y\n*** Update File: a.ts\n@@\n-x\n+y')"
+  expect_linted "skipped files do not stop later ones" "a.ts,"
+
+  export PL_QUIET=1
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Update File: a.ts\n@@\n-x\n+y')"
+  { [ "$RC" -eq 0 ] && [ "$LINTED" = "a.ts," ] && [ -z "$OUT" ]; } && ok "clean lint prints nothing" \
+    || bad "clean lint should be silent, rc=$RC linted=$LINTED out=$OUT"
+  unset PL_QUIET
+
+  PL_NOLINT="$TMP/pl-nolint"
+  mkdir -p "$PL_NOLINT"
+  for tool in bash dirname basename cat git jq; do ln -sf "$(command -v "$tool")" "$PL_NOLINT/$tool"; done
+  OUT="$(cd "$PL_REPO" && patch_json "$PL_REPO" '*** Update File: a.ts' | PATH="$PL_NOLINT" bash "$REPO_ROOT/$HOOK" 2>&1)"; RC=$?
+  { [ "$RC" -eq 1 ] && echo "$OUT" | grep -q 'biome is not installed'; } && ok "missing formatter exits 1" \
+    || bad "missing formatter should exit 1, rc=$RC out=$OUT"
+  rm "$PL_NOLINT/jq"
+  (cd "$PL_REPO" && printf '{}' | PATH="$PL_NOLINT" bash "$REPO_ROOT/$HOOK" >/dev/null 2>&1); RC=$?
+  [ "$RC" -eq 127 ] && ok "missing jq exits 127" || bad "missing jq behavior changed, rc=$RC"
+done
+
 echo
 printf 'passed %d, failed %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
