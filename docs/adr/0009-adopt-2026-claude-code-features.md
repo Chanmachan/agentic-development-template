@@ -22,7 +22,7 @@ Since ADR 0002/0003 established the Rules/Skills/Subagents/Hooks layering and th
 
 ## Decision
 
-### (a) Paths-scope `.claude/rules/tasks.md`; `git.md` stays unscoped
+### (a) Paths-scope `.claude/rules/tasks.md` (superseded by the 2026-12-24 addendum below); `git.md` stays unscoped
 
 Added `paths: ["tasks/**", "scripts/sync-tasks.sh"]` frontmatter to `.claude/rules/tasks.md`. The
 task-tracking schema/lifecycle is only relevant when Claude is actually touching `tasks/*` or
@@ -34,6 +34,13 @@ a file read). Codex follows `AGENTS.md`, which points at `.claude/rules/*.md` fo
 (2026-11: removed `.codex/rules/*.md` symlinks — see ADR 0008 (d) superseded note). The `paths` frontmatter on
 `tasks.md` is Claude Code–specific; Codex has no equivalent documented feature — worst case it treats the YAML
 block as inert, which is a safe failure mode either way.
+
+**Addendum (2026-12-24)**: Removed `paths` frontmatter from `.claude/rules/tasks.md` so it always loads.
+**Reason (measured, Claude Code 2.1.357, `InstructionsLoaded` hook):** in a worktree whose `tasks/` is a
+symlink to the main checkout, reading or running Bash against paths under `tasks/` did **not** load the rule,
+while reading `scripts/sync-tasks.sh` did; on a main checkout, both loaded the rule. **Tradeoff:** every
+session now pays ~34 lines of body, so the file was shortened (at most 40 lines). **Relocated content:**
+worktree setup detail → README "Worktree setup"; completion judgement ("完遂の判定") → `orchestration` skill.
 
 ### (b) Worktree auto-sync via `SessionStart`/`SubagentStart`, **not** `WorktreeCreate` — declined as unsafe
 
@@ -147,7 +154,7 @@ documented path for session-start automation/aliases (unaffected — it doesn't 
 
 ### Positive
 
-- `.claude/rules/tasks.md` no longer costs context in sessions that never touch `tasks/`.
+- `.claude/rules/tasks.md` no longer costs context in sessions that never touch `tasks/`. (superseded by the 2026-12-24 addendum in (a))
 - Fresh worktrees get `tasks/` symlinked automatically for Claude Code sessions and background
   `isolation:"worktree"` agents, with zero risk to the underlying worktree-creation mechanism itself (the
   chosen hooks structurally cannot block or fail it).
@@ -170,7 +177,7 @@ documented path for session-start automation/aliases (unaffected — it doesn't 
   differ materially, `worktree-setup.sh`'s script-path-relative design (not cwd-relative) is the mitigation
   already in place.
 - `.claude/rules/tasks.md`'s `paths` frontmatter is unverified for Codex, which reads the same file via
-  symlink (ADR 0008 (d)) but has no documented `paths`-equivalent; worst case it's inert YAML Codex ignores.
+  symlink (ADR 0008 (d)) but has no documented `paths`-equivalent; worst case it's inert YAML Codex ignores. (superseded by the 2026-12-24 addendum in (a))
 
 ### Out of scope (future ADR)
 

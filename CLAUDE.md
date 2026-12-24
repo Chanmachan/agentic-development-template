@@ -33,7 +33,7 @@ See: @AGENTS.md
 - `.agents/skills/` — `fix-review`, `handoff`, `land-task`, `multi-review`, `review-cycle`, `verify-guide` (Codex workflow / オンデマンドロード)
 - `.claude/agents/` — `planner`, `code-reviewer`, `investigator`, `enumerator` (委譲時にロード)
 - `.claude/commands/` — `/fix-review`, `/review-cycle`, `/tacit-review`, `/multi-review`, `/handoff`, `/land-task`, `/verify-guide`, `/weekly-progress`, `/focus`
-- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments`。path frontmatter の無い rule (`git` / `pitfalls` / `model-roles` / `comments`) はセッション開始時に一読。`tasks` rule は ADR 0009 の path-scoping に従い、tasks 配下や `scripts/sync-tasks.sh` を触るときだけロードされる (ただし `tasks/tasks.jsonl` のセッション開始スキャンは上記 Task tracking の明示指示であり、rule ロードの例外)。
+- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`pitfalls-<domain>.md` だけ `paths` 付き。セッション開始時に 5 本を一読 (`tasks/tasks.jsonl` のスキャンは上記 Task tracking の明示指示)。
 
 ## Hook profiles and contexts
 

@@ -113,8 +113,8 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── .claude/
 │   ├── settings.json      # Claude Code Hook & permission settings
-│   ├── rules/             # git.md / comments.md / pitfalls.md / model-roles.md (always-loaded),
-│   │                      # tasks.md (paths-scoped to tasks/**, see ADR 0009)
+│   ├── rules/             # git.md / tasks.md / comments.md / pitfalls.md / model-roles.md (always-loaded),
+│   │                      # pitfalls-<domain>.md (paths-scoped, when present)
 │   ├── agents/            # Subagents (planner, code-reviewer, investigator, enumerator)
 │   │   └── reviewers/     # Per-perspective review subagents (correctness, security, tests, performance, readability, docs-adr)
 │   ├── skills/            # On-demand skills (spec-interview, plan-mode, tdd, mutation-testing, code-review,
@@ -330,7 +330,7 @@ See ADR 0004 for the design rationale.
 
 `tasks/` is **git-ignored local working state** (like `tmp/` and `log/`), not shipped to teammates — share via the PR body. The convention itself lives in committed docs, so it travels with every clone:
 
-- `.claude/rules/tasks.md` — canonical schema and lifecycle (Codex: see `AGENTS.md` → `.claude/rules/`). It carries `paths: ["tasks/**", "scripts/sync-tasks.sh"]` frontmatter, so it loads only when Claude works with those files, not every session (`.claude/rules/git.md` stays unscoped — commit conventions are needed every session). See ADR 0009.
+- `.claude/rules/tasks.md` — canonical schema and lifecycle (Codex: see `AGENTS.md` → `.claude/rules/`). Always loaded in Claude Code sessions (no `paths` frontmatter); see the 2026-12-24 addendum in ADR 0009 (a).
 - Each task gets its own `tasks/<id>-todo.md` plan file; `tasks/tasks.jsonl` is the status registry (one line per task, upserted by `id`). There is no privileged single `todo.md`.
 
 Update a registry line safely (locked, atomic write) with the helper:
@@ -338,7 +338,9 @@ Update a registry line safely (locked, atomic write) with the helper:
 ```bash
 bash scripts/sync-tasks.sh list                          # show all tasks
 bash scripts/sync-tasks.sh get <id>                      # show one task
+bash scripts/sync-tasks.sh inflight                      # tasks with status≠done
 bash scripts/sync-tasks.sh upsert <id> status=in_progress branch=feature/x pr=12
+bash scripts/sync-tasks.sh lint                          # validate registry schema
 ```
 
 ### Worktree setup
@@ -350,7 +352,7 @@ bash scripts/sync-local-docs.sh            # symlink tasks/ to the main checkout
 bash scripts/sync-local-docs.sh --dry-run  # preview without changing anything
 ```
 
-It auto-detects the main checkout via `git rev-parse --git-common-dir`, no-ops when run from the main checkout itself, and symlinks the worktree's `tasks/` to the shared one. So every worktree reads/writes one `tasks/tasks.jsonl` registry, todo files, and `tasks/done/` — all worktrees' work is visible in one place, and nothing is lost when a worktree is deleted (no copy-back step). Use `bash scripts/sync-tasks.sh upsert <id> ...` to update the shared registry safely, and give non-main-track task ids a namespace prefix (e.g. `payments-<slug>`) so the shared registry has no id collisions. If your project also git-ignores some docs (spec, business notes), list them in the `PATHS` array of `sync-local-docs.sh` to have them copied in too. Files tracked on the worktree's branch are never overwritten; untracked files with the same name are replaced by the main checkout's version on every sync, so `git add` anything you want to keep. PATHS entries that hit tracked files whose spelling differs only by ASCII letter case, paths whose spelling contains `..`, or whose parent folder is a git submodule (mode 160000) on the worktree index, are reported and skipped without changing the exit code for that skip alone. For any other copy failure the script keeps syncing the remaining entries and exits non-zero at the end; failures to read the git index (for example a corrupt index) still stop the script immediately. Non-ASCII case differences (such as `é` vs `É`) are not detected as case-only collisions.
+It auto-detects the main checkout via `git rev-parse --git-common-dir`, no-ops when run from the main checkout itself, and symlinks the worktree's `tasks/` to the shared one. If the worktree already has a real `tasks/` directory (not a symlink), the script skips creating the symlink and warns — move that directory's contents into the main checkout's `tasks/` first, then delete the empty directory, and run sync again. So every worktree reads/writes one `tasks/tasks.jsonl` registry, todo files, and `tasks/done/` — all worktrees' work is visible in one place, and nothing is lost when a worktree is deleted (no copy-back step). Use `bash scripts/sync-tasks.sh upsert <id> ...` to update the shared registry safely, and give non-main-track task ids a namespace prefix (e.g. `payments-<slug>`) so the shared registry has no id collisions. If your project also git-ignores some docs (spec, business notes), list them in the `PATHS` array of `sync-local-docs.sh` to have them copied in too. Files tracked on the worktree's branch are never overwritten; untracked files with the same name are replaced by the main checkout's version on every sync, so `git add` anything you want to keep. PATHS entries that hit tracked files whose spelling differs only by ASCII letter case, paths whose spelling contains `..`, or whose parent folder is a git submodule (mode 160000) on the worktree index, are reported and skipped without changing the exit code for that skip alone. For any other copy failure the script keeps syncing the remaining entries and exits non-zero at the end; failures to read the git index (for example a corrupt index) still stop the script immediately. Non-ASCII case differences (such as `é` vs `É`) are not detected as case-only collisions.
 
 ---
 
