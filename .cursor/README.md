@@ -19,14 +19,14 @@
 ### モードB: 計画は Claude/Codex、実装は Cursor(分業)
 重い実装フェーズを安価で速い Composer に出すモード。
 
-1. **計画(Claude/Codex)**: いつも通り `tasks/<id>-todo.md` に計画を書き、**承認を得る**。
-2. **ハンドオフ(人間)**: Cursor を起動し、承認済み `tasks/<id>-todo.md` を渡す。
+1. **計画(Claude/Codex)**: いつも通り `tasks/<id>-todo.md` に計画を書き、**承認を得る**。承認後に指示書 `tasks/<id>-brief-1.md` を書く。
+2. **ハンドオフ(人間)**: Cursor を起動し、指示書 `tasks/<id>-brief-1.md` を渡す。
    - 「実装担当」としての姿勢は `.cursor/rules/cursor-implementer.mdc`(`alwaysApply: true`)が
      **毎セッション自動で注入**するので、手で書く必要はない。`AGENTS.md` も Cursor がネイティブに読む。
-     渡すのは「どの todo を実装するか」だけでよい。
+     渡すのは「どの指示書を実装するか」だけでよい。
    - 推奨は CLI: ターミナル(Zed 統合端末で可)で `cursor-agent` を起動し、
-     `@tasks/<id>-todo.md を実装して` と指示する(CLI は `AGENTS.md` + `CLAUDE.md` + `.cursor/rules` を読む)。
-   - 起動は **`cursor-agent` を普通に立ち上げ、プロンプトから `@tasks/<id>-todo.md を実装して`
+     `@tasks/<id>-brief-1.md を実装して` と指示する(CLI は `AGENTS.md` + `CLAUDE.md` + `.cursor/rules` を読む)。
+   - 起動は **`cursor-agent` を普通に立ち上げ、プロンプトから `@tasks/<id>-brief-1.md を実装して`
      と投げる**だけでよい。実装担当ロールは `.cursor/rules/cursor-implementer.mdc`(`alwaysApply`)が
      自動注入するので、cc-dev のような起動時 system-prompt 流し込みも専用 alias も不要。
      (`cursor-agent` 呼び出しを shell の alias/起動ファイルに埋めると再帰起動を招く恐れがあるため、

@@ -19,6 +19,20 @@ MEMORY_NAMES=(
   git-commit-no-tail-pipe
 )
 
+PROCEDURE_STRINGS=(
+  '記録のパスは、台帳の `todo` の末尾 `-todo.md` を `-notes.md` に替えた物'
+  '計画 (todo) と記録の**全文**を書く。節を選んで落とさない。'
+  '指示書は写さない。'
+  'どの `tasks/done/` にもまだ無い節も全部写す'
+  'done を開き直し、計画と記録の見出し'
+  '確かめるまで手順 5 に進まない'
+  'その todo と記録(手順 4 のパス)を残す'
+  '名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする'
+  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done` で探す'
+  '未完のタスクのファイルや行から参照されている物は、消さずに残し'
+  '迷ったら残して報告する'
+)
+
 extract_procedure_block() {
   local path="$1"
   awk '/^## 手順$/,/^## 使い方$/ { if ($0 ~ /^## 使い方$/) exit; print }' "$path"
@@ -33,7 +47,7 @@ line_no_in_procedure() {
     echo ""
     return
   fi
-  tail -n +"$procedure_start" "$path" | grep -n "$pattern" | head -1 | cut -d: -f1
+  tail -n +"$procedure_start" "$path" | grep -n -e "$pattern" | head -1 | cut -d: -f1
 }
 
 check_file() {
@@ -167,6 +181,34 @@ check_file() {
   else
     bad "$rel: could not find ls-remote or delete headRefName in 手順 (ls-remote=$ls_remote_line delete=$head_delete_line)"
   fi
+
+  local landing_line status_done_proc_line brief_line null_proc_line
+  landing_line="$(line_no_in_procedure "$path" '着地で残す物')"
+  status_done_proc_line="$(line_no_in_procedure "$path" 'status=done')"
+  brief_line="$(line_no_in_procedure "$path" '-brief-\[0-9\]\+')"
+  null_proc_line="$(line_no_in_procedure "$path" 'todo=null')"
+
+  if [ -n "$landing_line" ] && [ -n "$status_done_proc_line" ] && [ -n "$brief_line" ] &&
+    [ -n "$null_proc_line" ]; then
+    if [ "$landing_line" -lt "$status_done_proc_line" ] &&
+      [ "$status_done_proc_line" -lt "$brief_line" ] &&
+      [ "$brief_line" -lt "$null_proc_line" ]; then
+      ok "$rel: procedure order 着地で残す物 < status=done < brief < todo=null ($landing_line<$status_done_proc_line<$brief_line<$null_proc_line)"
+    else
+      bad "$rel: procedure order 着地/brief violated (landing=$landing_line status=done=$status_done_proc_line brief=$brief_line todo=null=$null_proc_line)"
+    fi
+  else
+    bad "$rel: could not find landing/brief order anchors in 手順 (landing=$landing_line status=done=$status_done_proc_line brief=$brief_line todo=null=$null_proc_line)"
+  fi
+
+  local s
+  for s in "${PROCEDURE_STRINGS[@]}"; do
+    if echo "$proc" | grep -qF -e "$s"; then
+      ok "$rel: 手順 contains: ${s:0:48}…"
+    else
+      bad "$rel: 手順 missing: $s"
+    fi
+  done
 
   local name
   for name in "${MEMORY_NAMES[@]}"; do

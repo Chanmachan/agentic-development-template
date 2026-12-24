@@ -26,7 +26,7 @@
 - 仕様外の機能を追加しない (要求のスコープを越えない)
 - 過剰な抽象を導入しない。3 回出てきてから共通化する
 - バグ修正に周辺リファクタを混ぜない (別 PR にする)
-- コメントは原則書かない。制約はテスト、設計判断は `tasks/<id>-todo.md`、経緯は PR 本文に置く (正本: `.claude/rules/comments.md`)
+- コメントは原則書かない。制約はテスト、設計判断は `tasks/<id>-todo.md` / `-notes.md`、経緯は PR 本文に置く (正本: `.claude/rules/comments.md`)
 
 ## Anti-patterns
 

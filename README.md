@@ -160,7 +160,9 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── tasks/                 # (gitignored) Local task tracking — convention: .claude/rules/tasks.md
 │   ├── tasks.jsonl        # Status registry (one line per task)
-│   ├── <id>-todo.md       # Per-task plan/checklist
+│   ├── <id>-todo.md       # Plan, for the approver
+│   ├── <id>-notes.md      # Findings, review outcomes, resume memo
+│   ├── <id>-brief-<n>.md  # Worker brief
 │   └── done/<id>.md       # Archived task records (once merged)
 │
 ├── scripts/
@@ -331,7 +333,7 @@ See ADR 0004 for the design rationale.
 `tasks/` is **git-ignored local working state** (like `tmp/` and `log/`), not shipped to teammates — share via the PR body. The convention itself lives in committed docs, so it travels with every clone:
 
 - `.claude/rules/tasks.md` — canonical schema and lifecycle (Codex: see `AGENTS.md` → `.claude/rules/`). Always loaded in Claude Code sessions (no `paths` frontmatter); see the 2026-12-24 addendum in ADR 0009 (a).
-- Each task gets its own `tasks/<id>-todo.md` plan file; `tasks/tasks.jsonl` is the status registry (one line per task, upserted by `id`). There is no privileged single `todo.md`.
+- Each task gets its own plan (`tasks/<id>-todo.md`), notes (`tasks/<id>-notes.md`) and worker briefs (`tasks/<id>-brief-<n>.md`); `tasks/tasks.jsonl` is the status registry (one line per task, upserted by `id`). There is no privileged single `todo.md`.
 
 Update a registry line safely (locked, atomic write) with the helper:
 

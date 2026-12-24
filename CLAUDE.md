@@ -4,19 +4,19 @@ See: @AGENTS.md
 
 ## Workflow phases
 
-1. **Plan** — 非自明な変更は `planner` subagent または Plan Mode (`plan-mode` skill) で計画し、成果物を `tasks/{id}-todo.md` に残し、`tasks/tasks.jsonl` に状態行を追記する (`planned`/`in_progress`)。
-2. **Plan review** — 実装の前に、上位モデルの planner レビュー (判断の当否・事実誤認・抜け) → `/tacit-review plan=tasks/{id}-todo.md` の 2 段を回す。**定常工程で省略しない** (`plan-mode` skill の skip 条件に当たる軽微な変更を除く)。指摘は裏取りしてから採否を決め、結論と棄却理由を todo に書き、その結果込みで plan の承認を求める (`.claude/rules/model-roles.md`)。
+1. **Plan** — 非自明な変更は `planner` subagent または Plan Mode (`plan-mode` skill) で計画し、計画を `tasks/{id}-todo.md`、調べと採否を `tasks/{id}-notes.md` に分けて残し、`tasks/tasks.jsonl` に状態行を追記する (`planned`/`in_progress`)。
+2. **Plan review** — 実装の前に、上位モデルの planner レビュー (判断の当否・事実誤認・抜け) → `/tacit-review plan=tasks/{id}-todo.md` の 2 段を回す。**定常工程で省略しない** (`plan-mode` skill の skip 条件に当たる軽微な変更を除く)。指摘は裏取りしてから採否を決め、結論と棄却理由を記録 (`tasks/{id}-notes.md`) に書き、その結果込みで plan の承認を求める (`.claude/rules/model-roles.md`)。
 3. **Implement** — `tdd` skill に従い、失敗するテスト → 最小実装 → リファクタの順で進める。
 4. **Verify** — lint / typecheck / test を通す (`stop-check.sh` が強制)。
 5. **Commit** — `.claude/rules/git.md` に従う。`main` への直接コミットと `--no-verify` は `git-guard.sh` がブロックする。PR レビュー対応は `/fix-review`。指摘ゼロまで自動で回すなら `/review-cycle`、暗黙の前提を洗うなら `/tacit-review`。
-6. **Archive** — MERGED したら `tasks/done/{id}.md` に記録を書いて開き直し、`tasks/tasks.jsonl` の当該行を `status:"done"` + `done` パスに更新してから、元の todo を消す (未完の別の行が指していれば残す)。`/land-task` がこの順で行う。`id` は内容が一目で分かる slug。
+6. **Archive** — MERGED したら `tasks/done/{id}.md` に記録を書いて開き直し、`tasks/tasks.jsonl` の当該行を `status:"done"` + `done` パスに更新してから、元の計画・記録・指示書を消す (未完の別の行が指している計画と、その記録は残す)。`/land-task` がこの順で行う。`id` は内容が一目で分かる slug。
 
 ## Task tracking
 
 > 正本のスキーマ・ライフサイクルは `.claude/rules/tasks.md`。以下は Claude 固有の運用補足。
 
-- セッション開始時はまず `bash scripts/sync-tasks.sh inflight` で未完の行だけを見て (`tasks/tasks.jsonl` は丸ごと読まない)、関連する `tasks/{id}-todo.md` と `tasks/done/` の最新ノートを読んで直近の経緯を掴む。
-- タスクごとに `tasks/{id}-todo.md` を持つ。特権的な単一 todo.md は廃止。
+- セッション開始時はまず `bash scripts/sync-tasks.sh inflight` で未完の行だけを見て (`tasks/tasks.jsonl` は丸ごと読まない)、関連する `tasks/{id}-notes.md` (無ければ todo) と `tasks/done/` の最新ノートを読んで直近の経緯を掴む。
+- タスクごとに計画 `tasks/{id}-todo.md`・記録 `tasks/{id}-notes.md`・指示書 `tasks/{id}-brief-{n}.md` を持つ。特権的な単一 todo.md は廃止。
 - 状態が動いたら (ブランチ作成 / PR open / blocked / merged) registry の当該行を**id キーで upsert** する (`id` ごとに 1 行、重複追記しない)。書き込みは `bash scripts/sync-tasks.sh upsert <id> ...` だけで行う。
 - `tasks/done/{id}.md` は self-contained に保つ (概要 / ブランチ / コミット / PR / 検証結果)。done 行は台帳として jsonl に残す。
 - `tasks/` は git 管理外。分岐元 1 本を正とし (全 worktree で共有)、共有は PR 本文経由で行う。
