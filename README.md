@@ -167,6 +167,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── scripts/
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
+│   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
 │   └── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
@@ -246,6 +247,12 @@ It nudges at two points, 200k and 280k tokens by default:
 | `SUGGEST_COMPACT_STATE_DIR` | Where the once-per-point stamp files go. Unset: the OS temp directory |
 
 Each point speaks once per session, and jumping straight past the second point uses up the first. Dropping back below the first point (for example after `/compact`) re-arms both. If the stamp file that records this cannot be created, the hook stays silent; input without a `session_id` speaks every time. The Codex port is only tested against Claude-format fixtures; whether it can read real Codex transcripts is unverified.
+
+`ctx-now.mjs` lists **live** Claude Code sessions that were started in any worktree of this repository and prints their context usage with the same threshold variables as above. It always exits 0 and reports unreadable state on stdout instead of failing. Sessions are selected by their initial working directory (not the current `cd`). It reads Claude Code’s undocumented on-disk session files (`sessions/*.json` and `projects/*/*.jsonl`), so a Claude Code upgrade can break it; the shape was checked on 2.1.357. Codex and Cursor sessions are not shown.
+
+```bash
+node scripts/ctx-now.mjs
+```
 
 ### Hook paths and startup failures
 
