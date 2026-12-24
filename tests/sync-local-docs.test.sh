@@ -1344,27 +1344,53 @@ else
   bad "26a submodule norm failed rc=$rc"
 fi
 
+if [ "$CASE_SENSITIVE_FS" -eq 1 ]; then
+  printf '  SKIP 26b Docs// icase needs case-insensitive FS\n'
+else
+  prepare_fixture
+  add_worktree wt-case26b
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/Docs/s"
+  echo 'main-s26' >"$FIX_MAIN/main/Docs/s/t.md"
+  printf '%s\n' 'Docs/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "26b main"
+  mkdir -p "$FIX_WT/docs/s"
+  echo 'wt-s26' >"$FIX_WT/docs/s/t.md"
+  git -C "$FIX_WT" add -f docs/s/t.md
+  git -C "$FIX_WT" commit -qm "26b wt tracked"
+
+  inject_paths "$FIX_SCRIPT" '"Docs//"'
+  run_sync
+  if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/s/t.md")" = 'wt-s26' ] && \
+     printf '%s' "$out" | grep -q '大文字小文字だけが違う'; then
+    ok "26b Docs// PATH icase tracked docs/s/t.md not overwritten"
+  else
+    bad "26b Docs// icase failed rc=$rc"
+  fi
+fi
+
 prepare_fixture
-add_worktree wt-case26b
+add_worktree wt-case26e
 FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
 mkdir -p "$FIX_MAIN/main/docs/s"
 echo 'main-i' >"$FIX_MAIN/main/docs/i.local"
-echo 'main-s26' >"$FIX_MAIN/main/docs/s/t.md"
+echo 'main-s26e' >"$FIX_MAIN/main/docs/s/t.md"
 printf '%s\n' 'docs/i.local' 'docs/s/' >>"$FIX_MAIN/main/.gitignore"
 git -C "$FIX_MAIN/main" add .gitignore
-git -C "$FIX_MAIN/main" commit -qm "26b main"
+git -C "$FIX_MAIN/main" commit -qm "26e main"
 mkdir -p "$FIX_WT/docs/s"
-echo 'wt-s26' >"$FIX_WT/docs/s/t.md"
+echo 'wt-s26e' >"$FIX_WT/docs/s/t.md"
 git -C "$FIX_WT" add -f docs/s/t.md
-git -C "$FIX_WT" commit -qm "26b wt tracked"
+git -C "$FIX_WT" commit -qm "26e wt tracked"
 
 inject_paths "$FIX_SCRIPT" '"docs//"'
 run_sync
-if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/s/t.md")" = 'wt-s26' ] && \
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/s/t.md")" = 'wt-s26e' ] && \
    [ "$(cat "$FIX_WT/docs/i.local")" = 'main-i' ]; then
-  ok "26b docs// PATH: tracked kept ignore copied"
+  ok "26e docs// PATH: tracked kept ignore copied"
 else
-  bad "26b docs// norm failed rc=$rc"
+  bad "26e docs// norm failed rc=$rc"
 fi
 
 prepare_fixture
@@ -1414,6 +1440,120 @@ else
   else
     bad "27 q27 copy fail wrong rc=$rc"
   fi
+fi
+
+prepare_fixture
+add_worktree wt-case26d
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+echo 'main-top26' >"$FIX_MAIN/main/top26.local"
+printf '%s\n' 'top26.local' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "26d main"
+mkdir -p "$FIX_MAIN/main/next26"
+echo 'main-next26' >"$FIX_MAIN/main/next26/z.local"
+printf '%s\n' 'next26/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "26d next26"
+
+inject_paths "$FIX_SCRIPT" '"./"' '"next26"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/top26.local")" = 'main-top26' ] && \
+   [ "$(cat "$FIX_WT/next26/z.local")" = 'main-next26' ]; then
+  ok "26d ./ PATH and next26 both sync"
+else
+  bad "26d ./ norm failed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case26f
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/docs"
+echo 'main-docs26f' >"$FIX_MAIN/main/docs/x.local"
+printf '%s\n' 'docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "26f main"
+
+inject_paths "$FIX_SCRIPT" '"/docs"'
+run_sync
+if [ "$rc" -ne 0 ] && [ ! -f "$FIX_WT/docs/x.local" ]; then
+  ok "26f /docs PATH git failure no copy"
+else
+  bad "26f /docs should fail rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case26g
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/x" "$FIX_MAIN/main/mod/docs"
+echo 'main-x' >"$FIX_MAIN/main/x/keep.local"
+echo 'main-mod26g' >"$FIX_MAIN/main/mod/docs/r.md"
+printf '%s\n' 'x/' 'mod/docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "26g main"
+mod_sha="$(git -C "$FIX_MAIN/main" rev-parse HEAD)"
+git -C "$FIX_WT" update-index --add --cacheinfo 160000,"$mod_sha",mod
+git -C "$FIX_WT" commit -qm "26g submodule mod"
+mkdir -p "$FIX_WT/mod/docs"
+echo 'wt-mod26g' >"$FIX_WT/mod/docs/r.md"
+mkdir -p "$FIX_MAIN/main/tail26g"
+echo 'tail26g-main' >"$FIX_MAIN/main/tail26g/w.local"
+printf '%s\n' 'tail26g/' >>"$FIX_MAIN/main/.gitignore"
+
+inject_paths "$FIX_SCRIPT" '"x/../mod/docs"' '"tail26g"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/mod/docs/r.md")" = 'wt-mod26g' ] && \
+   printf '%s' "$out" | grep -qF '.. を含む綴りは使えません' && \
+   [ "$(cat "$FIX_WT/tail26g/w.local")" = 'tail26g-main' ]; then
+  ok "26g x/../mod/docs dotdot skip tail syncs"
+else
+  bad "26g dotdot skip failed rc=$rc"
+fi
+
+if [ "$CASE_SENSITIVE_FS" -eq 1 ]; then
+  printf '  SKIP 22h core.ignorecase=false needs case-insensitive FS\n'
+else
+  prepare_fixture
+  add_worktree wt-case22h
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  git -C "$FIX_MAIN/main" config core.ignorecase false
+  mkdir -p "$FIX_MAIN/main/docs/Sub"
+  echo 'main-sub' >"$FIX_MAIN/main/docs/Sub/t.md"
+  echo 'main-ign22h' >"$FIX_MAIN/main/docs/only22h.local"
+  printf '%s\n' 'docs/*.local' 'docs/Sub/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "22h main"
+  git -C "$FIX_WT" config core.ignorecase false
+  mkdir -p "$FIX_WT/docs/sub"
+  echo 'wt-sub22h' >"$FIX_WT/docs/sub/t.md"
+  git -C "$FIX_WT" add -f docs/sub/t.md
+  git -C "$FIX_WT" commit -qm "22h wt tracked"
+
+  inject_paths "$FIX_SCRIPT" '"docs"'
+  run_sync
+  if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/sub/t.md")" = 'wt-sub22h' ] && \
+     [ "$(cat "$FIX_WT/docs/only22h.local")" = 'main-ign22h' ]; then
+    ok "22h docs PATH ignorecase false no icase overwrite"
+  else
+    bad "22h ignorecase false failed rc=$rc sub=$(cat "$FIX_WT/docs/sub/t.md" 2>&1)"
+  fi
+fi
+
+prepare_fixture
+add_worktree wt-case26h
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/leak26"
+echo 'main-leak-not-ignored' >"$FIX_MAIN/main/leak26/exposed.md"
+printf '%s\n' 'leak26/*.local' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "26h main"
+
+inject_paths "$FIX_SCRIPT" '"./leak26"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/leak26/exposed.md")" = 'main-leak-not-ignored' ] && \
+   printf '%s' "$out" | grep -q '警告'; then
+  ok "26h ./leak26 leak warning for non-ignored file"
+else
+  bad "26h leak warning failed rc=$rc"
 fi
 
 echo

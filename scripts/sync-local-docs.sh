@@ -178,17 +178,26 @@ if [ ${#PATHS[@]} -gt 0 ]; then
   SYNC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-local-docs.XXXXXX")"
   if [ "$DST/.GIT" -ef "$DST/.git" ]; then
     MATCH_MAGIC="icase,literal"
+    FS_IGNORECASE=true
   else
     MATCH_MAGIC="literal"
+    FS_IGNORECASE=false
   fi
   for p in "${PATHS[@]}"; do
     while [ "$p" != "${p%%//*}" ]; do p="${p%%//*}/${p#*//}"; done
-    while [ "$p" != "${p#./}" ] || [ "$p" != "${p#/}" ]; do p="${p#./}"; p="${p#/}"; done
+    while [ "$p" != "${p#./?}" ]; do p="${p#./}"; done
     p="${p%/}"
     if [ ! -e "$SRC/$p" ]; then
       continue  # 分岐元に無いものはスキップ
     fi
     echo "  + $p"
+    case "/$p/" in
+      */../*)
+        echo "    $p は写しません (.. を含む綴りは使えません)"
+        matched=$((matched + 1))
+        continue
+        ;;
+    esac
     sub_rc=0
     dst_parent_is_submodule "$p" || sub_rc=$?
     if [ "$sub_rc" -eq 2 ]; then
@@ -208,7 +217,8 @@ if [ ${#PATHS[@]} -gt 0 ]; then
     fi
     [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
     if [ "$DRY_RUN" -eq 0 ]; then
-      if GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
+      if GIT_INDEX_FILE="$DST_INDEX" git -c core.ignorecase="$FS_IGNORECASE" \
+        --literal-pathspecs -C "$SRC" \
         ls-files --others -z -- "$p" >"$SYNC_TMP/list" 2>"$SYNC_TMP/giterr"; then
         git_ls_rc=0
       else
