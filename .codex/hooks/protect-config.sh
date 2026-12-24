@@ -28,7 +28,8 @@ fi
 
 # Block edits to lint/type/format/build configs, secrets, lockfiles, and version
 # pins. Judged input: file_path / path / notebook_path, plus every Add / Update /
-# Delete / Move to path of a patch passed to apply_patch or run through Bash.
+# Delete / Move to path of a patch. A Bash command that calls apply_patch is
+# blocked even when every path in its patch is allowed.
 # Intent: "Fix the code, not the config." — never silence errors by loosening
 # config; never edit machine-managed files.
 #
@@ -42,13 +43,28 @@ fi
 #      lockfiles, version pins)
 #   4. otherwise → allow
 
+INPUT="$(cat)"
+
+case "$INPUT" in
+  *apply_patch* | *applypatch* | *codex-run-as-apply-patch* | *'*** Begin Patch'*) MENTIONS_PATCH=1 ;;
+  *) MENTIONS_PATCH=0 ;;
+esac
+
+BASH_TOOL_RE='"tool_name"[[:space:]]*:[[:space:]]*"Bash"'
+PATH_KEY_RE='"(file_path|path|notebook_path)"'
+if [ "$MENTIONS_PATCH" -eq 0 ] && [[ "$INPUT" =~ $BASH_TOOL_RE ]] && ! [[ "$INPUT" =~ $PATH_KEY_RE ]]; then
+  exit 0
+fi
+
 if ! command -v jq >/dev/null 2>&1; then
   echo "BLOCKED: jq is required to inspect the edit target; failing closed." >&2
   exit 2
 fi
 
-INPUT="$(cat)"
-TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)" || TOOL_NAME=""
+if ! TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)"; then
+  TOOL_NAME=""
+  if [[ "$INPUT" =~ $BASH_TOOL_RE ]]; then TOOL_NAME="Bash"; fi
+fi
 FILE_PATHS="$(printf '%s' "$INPUT" | jq -r '
   .tool_input | (.file_path, .path, .notebook_path) | select(. != null)
 ' 2>/dev/null)" || FILE_PATHS=""
@@ -98,5 +114,29 @@ while [ -n "$REMAINING" ]; do
     exit 2
   fi
 done
+
+is_shell_patch_call() {
+  local command="$1"
+  local quotes=$'[\\"\']*'
+  local dir_prefix='([^[:space:];&|()<>=]*/)?'
+  local assignment=$'[[:alpha:]_][[:alnum:]_]*=("[^"]*"|\'[^\']*\'|[^[:space:];&|"\'])*'
+  local launcher="$quotes$dir_prefix(env|command|exec|nohup|time|sudo)([[:space:]]+-[^[:space:]]*)*"
+  local keyword='then|do|else|elif|if|while|until'
+  local command_start="(^|[;&|(){\`!$NL])[[:space:]]*(($keyword|$assignment|$launcher)[[:space:]]+)*"
+  local codex_call=$'codex[\\"\'[:space:]]+--codex-run-as-apply-patch'
+  local shell_patch_re="$command_start$quotes$dir_prefix$quotes(apply_patch|applypatch|$codex_call)$quotes([[:space:];&|()<>\`]|\$)"
+  [[ "$command" =~ $shell_patch_re ]]
+}
+
+if [ "$TOOL_NAME" = "Bash" ] && [ "$MENTIONS_PATCH" -eq 1 ]; then
+  if ! COMMAND="$(printf '%s' "$INPUT" | jq -er '.tool_input.command | strings' 2>/dev/null)"; then
+    echo "BLOCKED: could not read the shell command of a Bash call that mentions apply_patch; failing closed." >&2
+    exit 2
+  fi
+  if is_shell_patch_call "$COMMAND"; then
+    echo "BLOCKED: apply_patch was run through the shell. Use the apply_patch tool directly so its target paths can be checked." >&2
+    exit 2
+  fi
+fi
 
 exit 0
