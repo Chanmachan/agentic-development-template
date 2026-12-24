@@ -793,6 +793,390 @@ else
   bad "21 double sync failed rc=$rc"
 fi
 
+case_probe="$TMP/case-probe-$$"
+mkdir -p "$case_probe/a" "$case_probe/b"
+if touch "$case_probe/a/x" "$case_probe/b/Y" 2>/dev/null && \
+   [ -f "$case_probe/a/x" ] && [ ! -f "$case_probe/a/X" ] && \
+   touch "$case_probe/b/Y" 2>/dev/null && [ ! -f "$case_probe/b/y" ]; then
+  CASE_SENSITIVE_FS=1
+else
+  CASE_SENSITIVE_FS=0
+fi
+rm -rf "$case_probe"
+
+if [ "$(id -u)" -eq 0 ]; then
+  SKIP_CHMOD=1
+else
+  SKIP_CHMOD=0
+fi
+
+if [ "$CASE_SENSITIVE_FS" -eq 1 ]; then
+  printf '  SKIP 22a case-insensitive icase skip needs case-insensitive FS\n'
+else
+  prepare_fixture
+  add_worktree wt-case22a
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/docs"
+  echo 'main-t' >"$FIX_MAIN/main/docs/t.md"
+  echo 'main-docs' >"$FIX_MAIN/main/Docs/x.local"
+  printf '%s\n' 'Docs/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" add -f docs/t.md
+  git -C "$FIX_MAIN/main" commit -qm "22a main"
+  mkdir -p "$FIX_WT/docs"
+  echo 'wt-t' >"$FIX_WT/docs/t.md"
+  git -C "$FIX_WT" add docs/t.md
+  git -C "$FIX_WT" commit -qm "22a wt"
+  echo 'main-t-v2' >"$FIX_MAIN/main/docs/t.md"
+  echo 'main-docs-v2' >"$FIX_MAIN/main/Docs/x.local"
+  mkdir -p "$FIX_MAIN/main/tail22a"
+  echo 'tail-main' >"$FIX_MAIN/main/tail22a/ok.local"
+  printf '%s\n' 'tail22a/' >>"$FIX_MAIN/main/.gitignore"
+
+  inject_paths "$FIX_SCRIPT" '"Docs"' '"tail22a"'
+  run_sync
+  main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+  wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+  if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/t.md")" = 'wt-t' ] && \
+     printf '%s' "$out" | grep -q '大文字小文字だけが違う' && \
+     [ "$(cat "$FIX_WT/tail22a/ok.local")" = 'tail-main' ] && \
+     [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+    ok "22a Docs PATH icase tracked docs/t.md not overwritten"
+  else
+    bad "22a icase skip failed rc=$rc"
+  fi
+fi
+
+if [ "$CASE_SENSITIVE_FS" -eq 1 ]; then
+  printf '  SKIP 22b case-insensitive icase skip needs case-insensitive FS\n'
+else
+  prepare_fixture
+  add_worktree wt-case22b
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/docs"
+  echo 'main-t' >"$FIX_MAIN/main/docs/t.md"
+  echo 'main-T' >"$FIX_MAIN/main/Docs/T.md"
+  printf '%s\n' 'Docs/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" add -f docs/t.md
+  git -C "$FIX_MAIN/main" commit -qm "22b main"
+  mkdir -p "$FIX_WT/docs"
+  echo 'wt-t' >"$FIX_WT/docs/t.md"
+  git -C "$FIX_WT" add docs/t.md
+  git -C "$FIX_WT" commit -qm "22b wt"
+  echo 'main-T-v2' >"$FIX_MAIN/main/Docs/T.md"
+  mkdir -p "$FIX_MAIN/main/tail22b"
+  echo 'tail22b-main' >"$FIX_MAIN/main/tail22b/z.local"
+  printf '%s\n' 'tail22b/' >>"$FIX_MAIN/main/.gitignore"
+
+  inject_paths "$FIX_SCRIPT" '"Docs/T.md"' '"tail22b"'
+  run_sync
+  if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/docs/t.md")" = 'wt-t' ] && \
+     printf '%s' "$out" | grep -q '大文字小文字だけが違う' && \
+     [ "$(cat "$FIX_WT/tail22b/z.local")" = 'tail22b-main' ]; then
+    ok "22b Docs/T.md file PATH icase skip"
+  else
+    bad "22b file icase failed rc=$rc"
+  fi
+fi
+
+prepare_fixture
+add_worktree wt-case22c
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/real22"
+echo 'main-l' >"$FIX_MAIN/main/real22/t.md"
+ln -s real22 "$FIX_MAIN/main/Lnk"
+printf '%s\n' 'real22/' 'Lnk' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "22c main"
+mkdir -p "$FIX_WT/lnk"
+echo 'wt-l' >"$FIX_WT/lnk/t.md"
+git -C "$FIX_WT" add -f lnk/t.md
+git -C "$FIX_WT" commit -qm "22c wt"
+echo 'main-l-v2' >"$FIX_MAIN/main/real22/t.md"
+mkdir -p "$FIX_MAIN/main/tail22c"
+echo 'tail22c-main' >"$FIX_MAIN/main/tail22c/u.local"
+printf '%s\n' 'tail22c/' >>"$FIX_MAIN/main/.gitignore"
+
+inject_paths "$FIX_SCRIPT" '"Lnk"' '"tail22c"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/lnk/t.md")" = 'wt-l' ] && \
+   printf '%s' "$out" | grep -qE '大文字小文字だけが違う|フォルダごと写しません' && \
+   [ "$(cat "$FIX_WT/tail22c/u.local")" = 'tail22c-main' ]; then
+  ok "22c symlink Lnk PATH icase tracked lnk/t.md"
+else
+  bad "22c symlink icase failed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case23a
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/mod/docs"
+echo 'main-mod-doc' >"$FIX_MAIN/main/mod/docs/readme.md"
+printf '%s\n' 'mod/docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "23a main"
+mod_sha="$(git -C "$FIX_MAIN/main" rev-parse HEAD)"
+git -C "$FIX_WT" update-index --add --cacheinfo 160000,"$mod_sha",mod
+git -C "$FIX_WT" commit -qm "23a submodule mod"
+mkdir -p "$FIX_WT/mod/docs"
+echo 'wt-mod-doc' >"$FIX_WT/mod/docs/readme.md"
+echo 'main-mod-v2' >"$FIX_MAIN/main/mod/docs/readme.md"
+mkdir -p "$FIX_MAIN/main/tail23a"
+echo 'tail23a-main' >"$FIX_MAIN/main/tail23a/a.local"
+printf '%s\n' 'tail23a/' >>"$FIX_MAIN/main/.gitignore"
+
+inject_paths "$FIX_SCRIPT" '"mod/docs"' '"tail23a"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/mod/docs/readme.md" 2>/dev/null)" = 'wt-mod-doc' ] && \
+   printf '%s' "$out" | grep -q '親フォルダが submodule です' && \
+   [ "$(cat "$FIX_WT/tail23a/a.local")" = 'tail23a-main' ]; then
+  ok "23a mod/docs skipped when mod is submodule"
+else
+  bad "23a submodule skip failed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case23b
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/Mod/docs"
+echo 'main-modb' >"$FIX_MAIN/main/Mod/docs/t.md"
+printf '%s\n' 'Mod/docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "23b main"
+mod_sha="$(git -C "$FIX_MAIN/main" rev-parse HEAD)"
+git -C "$FIX_WT" update-index --add --cacheinfo 160000,"$mod_sha",mod
+git -C "$FIX_WT" commit -qm "23b submodule mod"
+mkdir -p "$FIX_WT/Mod/docs"
+echo 'wt-stale' >"$FIX_WT/Mod/docs/t.md"
+mkdir -p "$FIX_MAIN/main/tail23b"
+echo 'tail23b-main' >"$FIX_MAIN/main/tail23b/b.local"
+printf '%s\n' 'tail23b/' >>"$FIX_MAIN/main/.gitignore"
+
+inject_paths "$FIX_SCRIPT" '"Mod/docs"' '"tail23b"'
+run_sync
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '親フォルダが submodule です' && \
+   [ "$(cat "$FIX_WT/Mod/docs/t.md")" = 'wt-stale' ] && \
+   [ "$(cat "$FIX_WT/tail23b/b.local")" = 'tail23b-main' ]; then
+  ok "23b Mod/docs icase parent submodule mod"
+else
+  bad "23b icase submodule notify failed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case23c
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/a/docs"
+echo 'main-a-doc' >"$FIX_MAIN/main/a/docs/x.md"
+printf '%s\n' 'a/docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "23c main"
+mod_sha="$(git -C "$FIX_MAIN/main" rev-parse HEAD)"
+git -C "$FIX_WT" update-index --add --cacheinfo 160000,"$mod_sha",a/mod
+git -C "$FIX_WT" commit -qm "23c a/mod submodule"
+mkdir -p "$FIX_WT/a/mod"
+echo 'inside-sub' >"$FIX_WT/a/mod/inner.txt"
+
+inject_paths "$FIX_SCRIPT" '"a/docs"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/a/docs/x.md")" = 'main-a-doc' ] && \
+   ! printf '%s' "$out" | grep -q '親フォルダが submodule です'; then
+  ok "23c a/docs syncs when only a/mod is submodule"
+else
+  bad "23c wrongly skipped a/docs rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case23d
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/mod/docs"
+echo 'main-d' >"$FIX_MAIN/main/mod/docs/d.md"
+printf '%s\n' 'mod/docs/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "23d main"
+mkdir -p "$FIX_WT/mod/docs"
+echo 'wt-d' >"$FIX_WT/mod/docs/d.md"
+mod_sha="$(git -C "$FIX_MAIN/main" rev-parse HEAD)"
+git -C "$FIX_WT" update-index --add --cacheinfo 160000,"$mod_sha",mod
+git -C "$FIX_WT" commit -qm "23d mod submodule"
+before_d="$(cat "$FIX_WT/mod/docs/d.md")"
+
+inject_paths "$FIX_SCRIPT" '"mod/docs"'
+run_sync --dry-run
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/mod/docs/d.md")" = "$before_d" ] && \
+   printf '%s' "$out" | grep -q '親フォルダが submodule です'; then
+  ok "23d dry-run submodule notify unchanged"
+else
+  bad "23d dry-run submodule failed rc=$rc"
+fi
+
+if [ "$SKIP_CHMOD" -eq 1 ]; then
+  printf '  SKIP 24a chmod tests need non-root\n'
+else
+  prepare_fixture
+  add_worktree wt-case24a
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/a" "$FIX_MAIN/main/b" "$FIX_MAIN/main/c"
+  echo 'fail-a' >"$FIX_MAIN/main/a/no.read"
+  chmod 000 "$FIX_MAIN/main/a/no.read"
+  echo 'ok-b' >"$FIX_MAIN/main/b/b.md"
+  echo 'ok-c' >"$FIX_MAIN/main/c/c.md"
+  printf '%s\n' 'a/' 'b/' 'c/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "24a main"
+
+  inject_paths "$FIX_SCRIPT" '"a/no.read"' '"b"' '"c"'
+  run_sync
+  chmod 644 "$FIX_MAIN/main/a/no.read" 2>/dev/null || true
+  main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+  wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+  if [ "$rc" -eq 1 ] && [ "$(cat "$FIX_WT/b/b.md")" = 'ok-b' ] && \
+     [ "$(cat "$FIX_WT/c/c.md")" = 'ok-c' ] && \
+     printf '%s' "$out" | grep -q '写せませんでした' && \
+     printf '%s' "$out" | grep -q '写せなかったものがあります' && \
+     [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+    ok "24a unreadable file: later PATHS sync rc 1"
+  else
+    bad "24a partial sync failed rc=$rc"
+  fi
+fi
+
+if [ "$SKIP_CHMOD" -eq 1 ]; then
+  printf '  SKIP 24b chmod tests need non-root\n'
+else
+  prepare_fixture
+  add_worktree wt-case24b
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/syn/ok" "$FIX_MAIN/main/syn/bad" "$FIX_MAIN/main/after"
+  echo 'good' >"$FIX_MAIN/main/syn/ok/g.md"
+  echo 'secret' >"$FIX_MAIN/main/syn/bad/hidden.md"
+  chmod 000 "$FIX_MAIN/main/syn/bad"
+  ln -s syn "$FIX_MAIN/main/SynL"
+  echo 'after' >"$FIX_MAIN/main/after/a.md"
+  printf '%s\n' 'syn/' 'SynL' 'after/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "24b main"
+
+  inject_paths "$FIX_SCRIPT" '"SynL"' '"after"'
+  run_sync
+  chmod 755 "$FIX_MAIN/main/syn/bad" 2>/dev/null || true
+  if [ "$rc" -eq 1 ] && [ "$(cat "$FIX_WT/SynL/ok/g.md")" = 'good' ] && \
+     [ "$(cat "$FIX_WT/after/a.md")" = 'after' ] && \
+     printf '%s' "$out" | grep -q '写せなかったものがあります'; then
+    ok "24b symlink dir unreadable subfolder partial rc 1"
+  else
+    bad "24b symlink partial failed rc=$rc"
+  fi
+fi
+
+if [ "$SKIP_CHMOD" -eq 1 ]; then
+  printf '  SKIP 24c chmod tests need non-root\n'
+else
+  prepare_fixture
+  add_worktree wt-case24c
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/q/ok" "$FIX_MAIN/main/q/noread"
+  echo 'q-ok' >"$FIX_MAIN/main/q/ok/f.md"
+  echo 'q-hid' >"$FIX_MAIN/main/q/noread/h.md"
+  chmod 000 "$FIX_MAIN/main/q/noread"
+  printf '%s\n' 'q/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "24c main"
+
+  inject_paths "$FIX_SCRIPT" '"q"'
+  run_sync
+  chmod 755 "$FIX_MAIN/main/q/noread" 2>/dev/null || true
+  if [ "$rc" -eq 1 ] && [ "$(cat "$FIX_WT/q/ok/f.md")" = 'q-ok' ] && \
+     printf '%s' "$out" | grep -q '写せなかったものがあります' && \
+     printf '%s' "$out" | grep -qi 'permission'; then
+    ok "24c folder with unreadable subdir shows git warning rc 1"
+  else
+    bad "24c unreadable subdir failed rc=$rc"
+  fi
+fi
+
+if [ "$SKIP_CHMOD" -eq 1 ]; then
+  printf '  SKIP 24d chmod tests need non-root\n'
+else
+  prepare_fixture
+  add_worktree wt-case24d
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/q" "$FIX_MAIN/main/nxt"
+  echo 'main-cur' >"$FIX_MAIN/main/q/cur.local"
+  echo 'main-nxt' >"$FIX_MAIN/main/nxt/z.md"
+  printf '%s\n' 'q/' 'nxt/' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "24d main"
+  mkdir -p "$FIX_WT/q"
+  echo 'victim' >"$FIX_WT/q/victim.local"
+  ln -s victim.local "$FIX_WT/q/cur.local"
+  chmod 555 "$FIX_WT/q"
+
+  inject_paths "$FIX_SCRIPT" '"q"' '"nxt"'
+  run_sync
+  chmod 755 "$FIX_WT/q" 2>/dev/null || true
+  if [ "$rc" -eq 1 ] && [ "$(cat "$FIX_WT/q/victim.local")" = 'victim' ] && \
+     [ "$(cat "$FIX_WT/nxt/z.md")" = 'main-nxt' ] && \
+     printf '%s' "$out" | grep -q '写せなかったものがあります'; then
+    ok "24d cannot rm symlink under chmod 555 q next PATH syncs"
+  else
+    bad "24d symlink rm fail partial rc=$rc victim=$(cat "$FIX_WT/q/victim.local" 2>&1)"
+  fi
+fi
+
+if [ "$SKIP_CHMOD" -eq 1 ]; then
+  printf '  SKIP 24e chmod tests need non-root\n'
+else
+  prepare_fixture
+  add_worktree wt-case24e
+  FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+  mkdir -p "$FIX_MAIN/main/real24"
+  echo 'bad-a' >"$FIX_MAIN/main/real24/a.md"
+  echo 'ok-b' >"$FIX_MAIN/main/real24/b.md"
+  chmod 000 "$FIX_MAIN/main/real24/a.md"
+  ln -s real24 "$FIX_MAIN/main/Lk24"
+  printf '%s\n' 'real24/' 'Lk24' >>"$FIX_MAIN/main/.gitignore"
+  git -C "$FIX_MAIN/main" add .gitignore
+  git -C "$FIX_MAIN/main" commit -qm "24e main"
+
+  inject_paths "$FIX_SCRIPT" '"Lk24"'
+  run_sync
+  chmod 644 "$FIX_MAIN/main/real24/a.md" 2>/dev/null || true
+  main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+  wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+  if [ "$rc" -eq 1 ] && [ "$(cat "$FIX_WT/Lk24/b.md")" = 'ok-b' ] && \
+     printf '%s' "$out" | grep -q 'Lk24/a.md を写せませんでした' && \
+     printf '%s' "$out" | grep -q '写せなかったものがあります' && \
+     [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+    ok "24e symlink PATH Lk24 unreadable a.md partial rc 1"
+  else
+    bad "24e symlink unreadable file failed rc=$rc"
+  fi
+fi
+
+prepare_fixture
+add_worktree wt-case25
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/corrupt25"
+echo 'corrupt-main' >"$FIX_MAIN/main/corrupt25/x.local"
+printf '%s\n' 'corrupt25/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "25 main"
+wt_git_dir="$(git -C "$FIX_WT" rev-parse --absolute-git-dir)"
+printf '%s' 'junk' >"$wt_git_dir/index"
+
+inject_paths "$FIX_SCRIPT" '"corrupt25"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -ne 0 ] && [ ! -f "$FIX_WT/corrupt25/x.local" ] && \
+   ! printf '%s' "$out" | grep -q '項目を同期し' && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "25 broken worktree index: no copy no success line tasks symlink"
+else
+  bad "25 corrupt index wrong rc=$rc synced=$([ -f "$FIX_WT/corrupt25/x.local" ] && echo yes || echo no)"
+fi
+
 echo
 echo "----------------------------------------"
 echo "PASS=$PASS  FAIL=$FAIL"

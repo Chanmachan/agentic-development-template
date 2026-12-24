@@ -60,6 +60,7 @@ PATHS=(
 
 # 件数は「同期対象として選ばれた数」(dry-run では実コピーしないが選択数を表示)。
 matched=0
+failed=0
 SYNC_TMP=""
 trap '[ -z "$SYNC_TMP" ] || rm -rf "$SYNC_TMP"' EXIT
 
@@ -67,8 +68,34 @@ tracked_in_dst() {
   git --literal-pathspecs -C "$DST" ls-files -z -- "$1" | tr -dc '\0' | wc -c | tr -d ' '
 }
 
+tracked_in_dst_icase() {
+  git -C "$DST" ls-files -z -- ":(icase,literal)$1" >"$SYNC_TMP/icase" || return 1
+  tr -dc '\0' <"$SYNC_TMP/icase" | wc -c | tr -d ' '
+}
+
+dst_parent_is_submodule() {
+  local p="$1" rest="$p" parent="" plen entry mode path
+  while [ "$rest" != "${rest#*/}" ]; do
+    parent="$parent${rest%%/*}"
+    plen=${#parent}
+    if ! git -C "$DST" ls-files -s -z -- ":(icase,literal)$parent" >"$SYNC_TMP/submods"; then
+      return 2
+    fi
+    while IFS= read -r -d '' entry; do
+      mode="${entry%% *}"
+      path="${entry#*$'\t'}"
+      if [ "$mode" = "160000" ] && [ "${#path}" -eq "$plen" ]; then
+        return 0
+      fi
+    done <"$SYNC_TMP/submods"
+    rest="${rest#*/}"
+    parent="$parent/"
+  done
+  return 1
+}
+
 copy_file() {
-  local item="$1" rel="$2" rest="$2" parent=""
+  local item="$1" rel="$2" rest="$2" parent="" target=""
   while [ "$rest" != "${rest#*/}" ]; do
     parent="$parent${rest%%/*}"
     rest="${rest#*/}"
@@ -82,29 +109,45 @@ copy_file() {
     echo "    $rel は写しません (同期先ではフォルダです)"
     return 0
   fi
-  [ -z "$parent" ] || [ -d "$DST/$parent" ] || mkdir -p "$DST/$parent"
+  [ -z "$parent" ] || [ -d "$DST/$parent" ] || mkdir -p "$DST/$parent" || return 1
   if [ -L "$SRC/$rel" ] && [ "$rel" != "$item" ]; then
-    ln -sfn "$(readlink "$SRC/$rel")" "$DST/$rel"
+    target="$(readlink "$SRC/$rel")" || return 1
+    ln -sfn "$target" "$DST/$rel" || return 1
   else
-    [ ! -L "$DST/$rel" ] || rm "$DST/$rel"
-    cp -f "$SRC/$rel" "$DST/$rel"
+    if [ -L "$DST/$rel" ]; then
+      rm "$DST/$rel" || return 1
+    fi
+    cp -f "$SRC/$rel" "$DST/$rel" || return 1
   fi
 }
 
 copy_entry() {
-  local item="$1" rel="${2%/}" child
+  local item="$1" rel="${2%/}" child failed=0 n child_rel
   if [ ! -d "$SRC/$rel" ] || { [ -L "$SRC/$rel" ] && [ "$rel" != "$item" ]; }; then
-    copy_file "$item" "$rel"
+    copy_file "$item" "$rel" || {
+      echo "    $rel を写せませんでした" >&2
+      return 1
+    }
     return 0
   fi
-  if [ "$(tracked_in_dst "$rel")" -gt 0 ]; then
+  n="$(tracked_in_dst_icase "$rel")" || return 1
+  if [ "$n" -gt 0 ]; then
     echo "    $rel/ には追跡中のファイルがあるので、フォルダごと写しません"
     return 0
   fi
-  (cd "$SRC/$rel" && find . \( -type f -o -type l \) -print0) >"$SYNC_TMP/children"
+  if ! (cd "$SRC/$rel" && find . \( -type f -o -type l \) -print0) >"$SYNC_TMP/children"; then
+    failed=1
+  fi
   while IFS= read -r -d '' child; do
-    copy_file "$item" "$rel/${child#./}"
+    child_rel="$rel/${child#./}"
+    if ! copy_file "$item" "$child_rel"; then
+      echo "    $child_rel を写せませんでした" >&2
+      failed=1
+    fi
   done <"$SYNC_TMP/children"
+  if [ "$failed" -ne 0 ]; then
+    return 1
+  fi
 }
 
 # tasks/ を分岐元への symlink にする（分岐元 1 本を正とする集中運用）。
@@ -139,16 +182,43 @@ if [ ${#PATHS[@]} -gt 0 ]; then
       continue  # 分岐元に無いものはスキップ
     fi
     echo "  + $p"
+    sub_rc=0
+    dst_parent_is_submodule "$p" || sub_rc=$?
+    if [ "$sub_rc" -eq 2 ]; then
+      exit 1
+    fi
+    if [ "$sub_rc" -eq 0 ]; then
+      echo "    $p は写しません (親フォルダが submodule です)"
+      matched=$((matched + 1))
+      continue
+    fi
     tracked="$(tracked_in_dst "$p")"
     [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
     if [ "$DRY_RUN" -eq 0 ]; then
-      GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
-        ls-files --others -z -- "$p" >"$SYNC_TMP/list"
+      if GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
+        ls-files --others -z -- "$p" >"$SYNC_TMP/list" 2>"$SYNC_TMP/giterr"; then
+        git_ls_rc=0
+      else
+        git_ls_rc=$?
+      fi
+      if [ "$git_ls_rc" -ne 0 ]; then
+        [ -s "$SYNC_TMP/giterr" ] && cat "$SYNC_TMP/giterr" >&2
+        exit "$git_ls_rc"
+      fi
+      if [ -s "$SYNC_TMP/giterr" ]; then
+        cat "$SYNC_TMP/giterr" >&2
+        failed=1
+      fi
       if [ ! -s "$SYNC_TMP/list" ] && [ "$tracked" -eq 0 ]; then
-        printf '%s\0' "$p" >"$SYNC_TMP/list"
+        icase_n="$(tracked_in_dst_icase "$p")"
+        if [ "$icase_n" -gt 0 ]; then
+          echo "    $p は写しません (大文字小文字だけが違う追跡中のファイルがあります。PATHS の綴りを確かめてください)"
+        else
+          printf '%s\0' "$p" >"$SYNC_TMP/list"
+        fi
       fi
       while IFS= read -r -d '' f; do
-        copy_entry "$p" "$f"
+        copy_entry "$p" "$f" || failed=1
       done <"$SYNC_TMP/list"
     fi
     matched=$((matched + 1))
@@ -173,4 +243,9 @@ if [ ${#PATHS[@]} -gt 0 ]; then
     echo "$leaked" | sed 's/^/    /'
     echo "  → .gitignore に追記するか、これらをコミットしないこと。"
   fi
+fi
+
+if [ "$failed" -ne 0 ]; then
+  echo "⚠️  写せなかったものがあります (上の表示を見てください)" >&2
+  exit 1
 fi
