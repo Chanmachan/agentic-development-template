@@ -168,6 +168,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 ├── scripts/
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
+│   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
 │   └── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
@@ -352,6 +353,12 @@ bash scripts/sync-tasks.sh get <id>                      # show one task
 bash scripts/sync-tasks.sh inflight                      # tasks with status≠done
 bash scripts/sync-tasks.sh upsert <id> status=in_progress branch=feature/x pr=12
 bash scripts/sync-tasks.sh lint                          # validate registry schema
+```
+
+At the start of a PM orchestration session, run `bash scripts/pm-boot.sh` for a read-only snapshot in five sections: focus mode, lane registry, in-flight tasks, live session context usage, and open PRs. It always exits 0 and distinguishes missing files, zero rows, and unreadable sections. It needs `git`, and uses `jq`, `python3` (via `sync-tasks.sh`), `gh`, and `node` (`ctx-now.mjs`); if one of those is missing, only the sections that need it are marked unreadable. Shapes for `tasks/reference/lanes.json` and `tasks/reference/focus/focus.json` match the orchestration skill and `/focus`.
+
+```bash
+bash scripts/pm-boot.sh
 ```
 
 ### Worktree setup

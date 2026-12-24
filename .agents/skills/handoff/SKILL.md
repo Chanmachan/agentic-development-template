@@ -33,6 +33,7 @@ $ARGUMENTS は任意。次セッションで最初にやることを一言で渡
 
    ## 必読 (この順で読む)
    1. bash scripts/sync-tasks.sh inflight — 未完の行の一覧。現在状態の索引
+   - PM セッションなら、代わりに bash scripts/pm-boot.sh (台帳・open PR・生きているセッションも出る)
    2. tasks/<id>-notes.md — 再開メモと <該当セクション名>。計画は tasks/<id>-todo.md (記録が無いタスクは todo だけ)
    3. <関連 tasks/done/*.md や ADR、対象コードファイル>
    4. AGENTS.md / CLAUDE.md / .claude/rules/git.md — workflow ルール
