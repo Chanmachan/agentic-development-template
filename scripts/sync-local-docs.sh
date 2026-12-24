@@ -68,8 +68,8 @@ tracked_in_dst() {
   git --literal-pathspecs -C "$DST" ls-files -z -- "$1" | tr -dc '\0' | wc -c | tr -d ' '
 }
 
-tracked_in_dst_icase() {
-  git -C "$DST" ls-files -z -- ":(icase,literal)$1" >"$SYNC_TMP/icase" || return 1
+tracked_in_dst_fs() {
+  git -C "$DST" ls-files -z -- ":($MATCH_MAGIC)$1" >"$SYNC_TMP/icase" || return 1
   tr -dc '\0' <"$SYNC_TMP/icase" | wc -c | tr -d ' '
 }
 
@@ -78,7 +78,7 @@ dst_parent_is_submodule() {
   while [ "$rest" != "${rest#*/}" ]; do
     parent="$parent${rest%%/*}"
     plen=${#parent}
-    if ! git -C "$DST" ls-files -s -z -- ":(icase,literal)$parent" >"$SYNC_TMP/submods"; then
+    if ! git -C "$DST" ls-files -s -z -- ":($MATCH_MAGIC)$parent" >"$SYNC_TMP/submods"; then
       return 2
     fi
     while IFS= read -r -d '' entry; do
@@ -130,7 +130,7 @@ copy_entry() {
     }
     return 0
   fi
-  n="$(tracked_in_dst_icase "$rel")" || return 1
+  n="$(tracked_in_dst_fs "$rel")" || return 1
   if [ "$n" -gt 0 ]; then
     echo "    $rel/ には追跡中のファイルがあるので、フォルダごと写しません"
     return 0
@@ -176,7 +176,14 @@ echo ""
 if [ ${#PATHS[@]} -gt 0 ]; then
   DST_INDEX="$(git -C "$DST" rev-parse --absolute-git-dir)/index"
   SYNC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-local-docs.XXXXXX")"
+  if [ "$DST/.GIT" -ef "$DST/.git" ]; then
+    MATCH_MAGIC="icase,literal"
+  else
+    MATCH_MAGIC="literal"
+  fi
   for p in "${PATHS[@]}"; do
+    while [ "$p" != "${p%%//*}" ]; do p="${p%%//*}/${p#*//}"; done
+    while [ "$p" != "${p#./}" ] || [ "$p" != "${p#/}" ]; do p="${p#./}"; p="${p#/}"; done
     p="${p%/}"
     if [ ! -e "$SRC/$p" ]; then
       continue  # 分岐元に無いものはスキップ
@@ -193,6 +200,12 @@ if [ ${#PATHS[@]} -gt 0 ]; then
       continue
     fi
     tracked="$(tracked_in_dst "$p")"
+    tracked_fs="$(tracked_in_dst_fs "$p")" || exit 1
+    if [ "$tracked_fs" -gt "$tracked" ]; then
+      echo "    $p は写しません (大文字小文字だけが違う追跡中のファイルがあります。PATHS の綴りを確かめてください)"
+      matched=$((matched + 1))
+      continue
+    fi
     [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
     if [ "$DRY_RUN" -eq 0 ]; then
       if GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
@@ -210,12 +223,7 @@ if [ ${#PATHS[@]} -gt 0 ]; then
         failed=1
       fi
       if [ ! -s "$SYNC_TMP/list" ] && [ "$tracked" -eq 0 ]; then
-        icase_n="$(tracked_in_dst_icase "$p")"
-        if [ "$icase_n" -gt 0 ]; then
-          echo "    $p は写しません (大文字小文字だけが違う追跡中のファイルがあります。PATHS の綴りを確かめてください)"
-        else
-          printf '%s\0' "$p" >"$SYNC_TMP/list"
-        fi
+        printf '%s\0' "$p" >"$SYNC_TMP/list"
       fi
       while IFS= read -r -d '' f; do
         copy_entry "$p" "$f" || failed=1
@@ -246,6 +254,6 @@ if [ ${#PATHS[@]} -gt 0 ]; then
 fi
 
 if [ "$failed" -ne 0 ]; then
-  echo "⚠️  写せなかったものがあります (上の表示を見てください)" >&2
+  echo "⚠️  写せなかったか、確かめられなかったものがあります (上の表示を見てください)" >&2
   exit 1
 fi
