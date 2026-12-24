@@ -250,6 +250,8 @@ Each point speaks once per session, and jumping straight past the second point u
 
 `ctx-now.mjs` lists **live** Claude Code sessions that were started in any worktree of this repository and prints their context usage with the same threshold variables as above. It always exits 0 and reports unreadable state on stdout instead of failing. Sessions are selected by their initial working directory (not the current `cd`). It reads Claude Code’s undocumented on-disk session files (`sessions/*.json` and `projects/*/*.jsonl`), so a Claude Code upgrade can break it; the shape was checked on 2.1.357. Codex and Cursor sessions are not shown.
 
+The listing is scoped to the **repository you run the command in** (via `git worktree list`). A session counts as live when its stored pid still exists; if a stale session file’s pid was reused by another process, that row can be a false positive. Sessions started in a **nested git repo** inside that tree still appear when their initial cwd falls under a worktree root.
+
 ```bash
 node scripts/ctx-now.mjs
 ```

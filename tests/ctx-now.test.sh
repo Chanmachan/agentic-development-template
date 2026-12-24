@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE CLAUDE_CONFIG_DIR
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE CLAUDE_CONFIG_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE="${NODE:-node}"
@@ -8,6 +8,9 @@ CTX_NOW="$REPO_ROOT/scripts/ctx-now.mjs"
 HOOK="$REPO_ROOT/.claude/hooks/suggest-compact.mjs"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/isolated-home"
+export CLAUDE_CONFIG_DIR="$TMP/isolated-claude"
+mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR"
 
 PASS=0
 FAIL=0
@@ -31,6 +34,7 @@ filler_line() {
 run_ctx() {
   OUT="$(cd "$1" && "$NODE" "$CTX_NOW" 2>/dev/null)"
   RC=$?
+  [ "$RC" -eq 0 ] || bad "ctx-now rc=$RC cwd=$1"
 }
 
 write_session() {
@@ -85,10 +89,10 @@ parity_case() {
   run_hook_transcript "$TMP/parity.jsonl"
   local hb
   hb="$(band_from_hook)"
-  [ "$hb" = "$expected_band" ] && ok "$label hook band $expected_band" \
+  [ "$RC" -eq 0 ] && [ "$hb" = "$expected_band" ] && ok "$label hook band $expected_band" \
     || bad "$label hook expected band $expected_band got $hb rc=$RC out=$OUT"
 
-  FIX_P="$TMP/parity-fix-$$-$RANDOM"
+  FIX_P="$(mktemp -d "$TMP/parity.XXXXXX")"
   setup_repo_fixture "$FIX_P"
   local repo_root
   repo_root="$(wt_paths "$REPO" | head -1)"
@@ -106,7 +110,7 @@ parity_case() {
 echo "ctx-now basics"
 
 OUT="$(cd "$TMP" && "$NODE" "$CTX_NOW" 2>/dev/null)"; RC=$?
-[ "$RC" -eq 0 ] && [ "$OUT" = "ctx-now: cannot read: not in a git repository" ] \
+[ "$RC" -eq 0 ] && [ "$OUT" = "ctx-now: cannot read: git worktree list failed (not in a git repository?)" ] \
   && ok "outside git -> fixed message" || bad "outside git rc=$RC out=$OUT"
 
 FIX1="$TMP/fix1"
@@ -213,12 +217,18 @@ true & DEAD=$!
 wait "$DEAD"
 write_session "$CLAUDE_CONFIG_DIR/sessions/dead.json" \
   "{\"pid\":$DEAD,\"sessionId\":\"dead00001111111111111111111111\",\"cwd\":\"$ROOT5\"}"
-write_session "$CLAUDE_CONFIG_DIR/sessions/init.json" \
-  "{\"pid\":1,\"sessionId\":\"init00001111111111111111111111\",\"cwd\":\"$ROOT5\",\"status\":\"busy\"}"
-usage_line 0 100 0 >"$CLAUDE_CONFIG_DIR/projects/p/init00001111111111111111111111.jsonl"
+if [ "$(id -u)" -eq 0 ]; then
+  ok "pid 1 skipped (root)"
+else
+  write_session "$CLAUDE_CONFIG_DIR/sessions/init.json" \
+    "{\"pid\":1,\"sessionId\":\"init00001111111111111111111111\",\"cwd\":\"$ROOT5\",\"status\":\"busy\"}"
+  usage_line 0 100 0 >"$CLAUDE_CONFIG_DIR/projects/p/init00001111111111111111111111.jsonl"
+fi
 run_ctx "$ROOT5"
 echo "$OUT" | grep -q 'dead0000' && bad "dead pid listed" || ok "dead pid omitted"
-echo "$OUT" | grep -q 'init0000' && ok "pid 1 listed (EPERM)" || bad "pid 1 missing out=$OUT"
+if [ "$(id -u)" -ne 0 ]; then
+  echo "$OUT" | grep -q 'init0000' && ok "pid 1 listed (EPERM)" || bad "pid 1 missing out=$OUT"
+fi
 echo "$OUT" | grep -q 'unreadable' && bad "dead pid counted unreadable" || ok "dead not unreadable"
 
 echo "unreadable session files"
@@ -325,11 +335,11 @@ usage_line 0 30000 0 >>"$CLAUDE_CONFIG_DIR/projects/p/${SC3}.jsonl"
 run_ctx "$ROOT9"
 echo "$OUT" | grep -qxF "30000 band=0 session=cmpafter pid=$$ status=- dir=repo name=- (compacted since; actual is smaller)" \
   && ok "compact after usage" || bad "compact after out=$OUT"
-echo "$OUT" | grep 'session=cmpbefor' | grep -qv 'compacted since' && ok "compact before usage no flag" \
+! echo "$OUT" | grep 'session=cmpbefor' | grep -q 'compacted since' && ok "compact before usage no flag" \
   || bad "compact before out=$OUT"
-echo "$OUT" | grep 'session=cmpstrin' | grep -qv 'compacted since' && ok "user string no flag" \
+! echo "$OUT" | grep 'session=cmpstrin' | grep -q 'compacted since' && ok "user string no flag" \
   || bad "string compact out=$OUT"
-echo "$OUT" | grep 'session=cmpside1' | grep -qv 'compacted since' && ok "sidechain boundary no flag" \
+! echo "$OUT" | grep 'session=cmpside1' | grep -q 'compacted since' && ok "sidechain boundary no flag" \
   || bad "sidechain out=$OUT"
 
 echo "sort order"
@@ -458,6 +468,255 @@ cb="$(echo "$OUT" | sed -n 's/.* band=\([0-2]\) .*/\1/p' | head -1)"
 [ "$cb" = "0" ] && ok "sidechain ctx-now band 0" || bad "sidechain ctx-now got $cb out=$OUT"
 
 parity_case "sum 70k each" "usage_line 70000 70000 70000" 1
+
+echo "usage format recognition"
+
+usage_format_case() {
+  local sid="$1"
+  local expect="$2"
+  shift 2
+  local fix="$(mktemp -d "$TMP/usage.XXXXXX")"
+  setup_repo_fixture "$fix"
+  local root_u
+  root_u="$(wt_paths "$REPO" | head -1)"
+  local prefix="${sid:0:8}"
+  write_session "$CLAUDE_CONFIG_DIR/sessions/${prefix}.json" \
+    "{\"pid\":$$,\"sessionId\":\"$sid\",\"cwd\":\"$root_u\"}"
+  : >"$CLAUDE_CONFIG_DIR/projects/p/${sid}.jsonl"
+  for line in "$@"; do
+    printf '%s\n' "$line" >>"$CLAUDE_CONFIG_DIR/projects/p/${sid}.jsonl"
+  done
+  run_ctx "$root_u"
+  echo "$OUT" | grep -qxF "$expect" && ok "usage fmt $prefix" || bad "usage fmt $prefix want=$expect out=$OUT"
+}
+
+usage_format_case "fmtempty11111111111111111111111" \
+  "? band=? session=fmtempty pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":{}}}'
+
+usage_format_case "fmtcamel11111111111111111111111" \
+  "? band=? session=fmtcamel pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":{"inputTokens":1,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}}}'
+
+usage_format_case "fmtstr111111111111111111111111" \
+  "? band=? session=fmtstr11 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":"x"}}'
+
+usage_format_case "fmtarr1111111111111111111111111" \
+  "? band=? session=fmtarr11 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":[]}}'
+
+usage_format_case "fmtnum1111111111111111111111111" \
+  "? band=? session=fmtnum11 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":7}}'
+
+usage_format_case "fmtzero1111111111111111111111111" \
+  "? band=? session=fmtzero1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":0}}'
+
+usage_format_case "fmtempt1111111111111111111111111" \
+  "? band=? session=fmtempt1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":""}}'
+
+usage_format_case "fmtfals1111111111111111111111111" \
+  "? band=? session=fmtfals1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":false}}'
+
+usage_format_case "fmtneg111111111111111111111111" \
+  "? band=? session=fmtneg11 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  "$(usage_line -5 100 0)"
+
+usage_format_case "fmtqstr1111111111111111111111111" \
+  "? band=? session=fmtqstr1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":{"input_tokens":"x","cache_read_input_tokens":100,"cache_creation_input_tokens":0}}}'
+
+usage_format_case "fmtmsg1111111111111111111111111" \
+  "? band=? session=fmtmsg11 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  "$(usage_line_iters 100 200 300 '[{"type":"message","input_tokens":"bad","cache_read_input_tokens":0,"cache_creation_input_tokens":0}]')"
+
+usage_format_case "fmtmiss111111111111111111111111" \
+  "? band=? session=fmtmiss1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  '{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":100}}}'
+
+usage_format_case "fmtz25011111111111111111111111" \
+  "250000 band=1 session=fmtz2501 pid=$$ status=- dir=repo name=-" \
+  "$(usage_line 0 250000 0)" "$(usage_line 0 0 0)"
+
+usage_format_case "fmtzonly111111111111111111111111" \
+  "? band=? session=fmtzonly pid=$$ status=- dir=repo name=- (no usage found)" \
+  "$(usage_line 0 0 0)"
+
+usage_format_case "fmtzgood11111111111111111111111" \
+  "5000 band=0 session=fmtzgood pid=$$ status=- dir=repo name=-" \
+  "$(usage_line 0 5000 0)" "$(usage_line 0 0 0)"
+
+usage_format_case "fmtzbad111111111111111111111111" \
+  "? band=? session=fmtzbad1 pid=$$ status=- dir=repo name=- (usage format not recognized)" \
+  "$(usage_line 0 5000 0)" '{"type":"assistant","message":{"usage":"broken"}}'
+
+usage_format_case "fmtznull111111111111111111111111" \
+  "6000 band=0 session=fmtznull pid=$$ status=- dir=repo name=-" \
+  "$(usage_line 0 6000 0)" '{"type":"assistant","message":{"usage":null}}'
+
+usage_format_case "fmtitop1111111111111111111111111" \
+  "7000 band=0 session=fmtitop1 pid=$$ status=- dir=repo name=-" \
+  '{"type":"assistant","message":{"usage":{"input_tokens":"bad","cache_read_input_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","input_tokens":0,"cache_read_input_tokens":7000,"cache_creation_input_tokens":0}]}}}'
+
+echo "transcript and sessions readability"
+
+FIX_R="$TMP/fix-read"
+setup_repo_fixture "$FIX_R"
+ROOT_R="$(wt_paths "$REPO" | head -1)"
+SID_RM="noproj111111111111111111111111"
+rm -rf "$CLAUDE_CONFIG_DIR/projects"
+write_session "$CLAUDE_CONFIG_DIR/sessions/np.json" \
+  "{\"pid\":$$,\"sessionId\":\"$SID_RM\",\"cwd\":\"$ROOT_R\"}"
+run_ctx "$ROOT_R"
+echo "$OUT" | grep -qxF "? band=? session=noproj11 pid=$$ status=- dir=repo name=- (transcript unreadable)" \
+  && ok "missing projects dir" || bad "missing projects out=$OUT"
+
+if [ "$(id -u)" -ne 0 ]; then
+  FIX_RW="$TMP/fix-readw"
+  setup_repo_fixture "$FIX_RW"
+  ROOT_RW="$(wt_paths "$REPO" | head -1)"
+  SID_RW="unreadw111111111111111111111111"
+  write_session "$CLAUDE_CONFIG_DIR/sessions/rw.json" \
+    "{\"pid\":$$,\"sessionId\":\"$SID_RW\",\"cwd\":\"$ROOT_RW\"}"
+  chmod 000 "$CLAUDE_CONFIG_DIR/projects"
+  run_ctx "$ROOT_RW"
+  chmod 755 "$CLAUDE_CONFIG_DIR/projects"
+  echo "$OUT" | grep -q "transcript unreadable" && ok "chmod projects" || bad "chmod projects out=$OUT"
+else
+  ok "chmod projects skipped (root)"
+fi
+
+FIX_SF="$TMP/fix-sessfile"
+setup_repo_fixture "$FIX_SF"
+ROOT_SF="$(wt_paths "$REPO" | head -1)"
+rm -rf "$CLAUDE_CONFIG_DIR/sessions"
+printf '[]' >"$CLAUDE_CONFIG_DIR/sessions"
+run_ctx "$ROOT_SF"
+[ "$OUT" = "ctx-now: cannot read: sessions directory is not readable" ] \
+  && ok "sessions is file" || bad "sessions file out=$OUT"
+
+FIX_BD="$TMP/fix-bothdir"
+setup_repo_fixture "$FIX_BD"
+ROOT_BD="$(wt_paths "$REPO" | head -1)"
+SID_BD="bothdir111111111111111111111111"
+write_session "$CLAUDE_CONFIG_DIR/sessions/bd.json" \
+  "{\"pid\":$$,\"sessionId\":\"$SID_BD\",\"cwd\":\"$ROOT_BD\"}"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/good" "$CLAUDE_CONFIG_DIR/projects/bad"
+usage_line 0 7777 0 >"$CLAUDE_CONFIG_DIR/projects/good/${SID_BD}.jsonl"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/bad/${SID_BD}.jsonl"
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 000 "$CLAUDE_CONFIG_DIR/projects/bad"
+  run_ctx "$ROOT_BD"
+  chmod 755 "$CLAUDE_CONFIG_DIR/projects/bad"
+else
+  run_ctx "$ROOT_BD"
+fi
+echo "$OUT" | grep -q '^7777 band=' && ok "readable candidate wins" || bad "both dir out=$OUT"
+
+if [ "$(id -u)" -ne 0 ]; then
+  FIX_BO="$TMP/fix-badonly"
+  setup_repo_fixture "$FIX_BO"
+  ROOT_BO="$(wt_paths "$REPO" | head -1)"
+  SID_BO="badonly111111111111111111111111"
+  write_session "$CLAUDE_CONFIG_DIR/sessions/bo.json" \
+    "{\"pid\":$$,\"sessionId\":\"$SID_BO\",\"cwd\":\"$ROOT_BO\"}"
+  mkdir -p "$CLAUDE_CONFIG_DIR/projects/bad"
+  chmod 000 "$CLAUDE_CONFIG_DIR/projects/bad"
+  run_ctx "$ROOT_BO"
+  chmod 755 "$CLAUDE_CONFIG_DIR/projects/bad"
+  echo "$OUT" | grep -qxF "? band=? session=badonly1 pid=$$ status=- dir=repo name=- (transcript unreadable)" \
+    && ok "unreadable candidate only" || bad "bad only out=$OUT"
+else
+  ok "unreadable candidate only skipped (root)"
+fi
+
+FIX_SL="$TMP/fix-symlink"
+setup_repo_fixture "$FIX_SL"
+ROOT_SL="$(wt_paths "$REPO" | head -1)"
+SID_SL="sesslnk11111111111111111111111"
+write_session "$CLAUDE_CONFIG_DIR/sessions/gone.json" \
+  "{\"pid\":$$,\"sessionId\":\"$SID_SL\",\"cwd\":\"$ROOT_SL\"}"
+ln -s "$ROOT_SL/no-such-session.json" "$CLAUDE_CONFIG_DIR/sessions/x.json"
+run_ctx "$ROOT_SL"
+echo "$OUT" | grep -q 'session=sesslnk' \
+  && ! echo "$OUT" | grep -q 'session file(s) unreadable' && ok "broken session symlink ignored" \
+  || bad "session symlink out=$OUT"
+
+echo "cwd status sanitize thresholds"
+
+FIX_C="$TMP/fix-cwd"
+setup_repo_fixture "$FIX_C"
+ROOT_C="$(wt_paths "$REPO" | head -1)"
+REL="relcwd1111111111111111111111111"
+write_session "$CLAUDE_CONFIG_DIR/sessions/rel.json" \
+  "{\"pid\":$$,\"sessionId\":\"$REL\",\"cwd\":\"sub/dir\"}"
+usage_line 0 1000 0 >"$CLAUDE_CONFIG_DIR/projects/p/${REL}.jsonl"
+run_ctx "$ROOT_C"
+echo "$OUT" | grep -qxF "ctx-now: 1 session file(s) unreadable" && ok "relative cwd unreadable" \
+  || bad "relative cwd out=$OUT"
+
+FIX_ST="$TMP/fix-status"
+setup_repo_fixture "$FIX_ST"
+ROOT_ST="$(wt_paths "$REPO" | head -1)"
+SID_ST="status1111111111111111111111111"
+write_session "$CLAUDE_CONFIG_DIR/sessions/st.json" \
+  "{\"pid\":$$,\"sessionId\":\"$SID_ST\",\"cwd\":\"$ROOT_ST\",\"status\":\"ok:busy\",\"name\":\"n\"}"
+usage_line 0 1000 0 >"$CLAUDE_CONFIG_DIR/projects/p/${SID_ST}.jsonl"
+run_ctx "$ROOT_ST"
+echo "$OUT" | grep -q 'status=- ' && ok "bad status dash" || bad "status out=$OUT"
+
+name_sanitize_case() {
+  local sid="$1"
+  local esc_name="$2"
+  local fix="$(mktemp -d "$TMP/name.XXXXXX")"
+  setup_repo_fixture "$fix"
+  local root_st
+  root_st="$(wt_paths "$REPO" | head -1)"
+  local prefix="${sid:0:8}"
+  "$NODE" -e "require('fs').writeFileSync('$CLAUDE_CONFIG_DIR/sessions/${prefix}.json', JSON.stringify({pid:$$, sessionId:'$sid', cwd:'$root_st', name:$esc_name}));"
+  usage_line 0 1000 0 >"$CLAUDE_CONFIG_DIR/projects/p/${sid}.jsonl"
+  run_ctx "$root_st"
+  echo "$OUT" | grep -qxF "1000 band=0 session=${prefix} pid=$$ status=- dir=repo name=a b" \
+    && ok "name sanitize $prefix" || bad "name sanitize $prefix out=$OUT"
+}
+
+name_sanitize_case "namesep1111111111111111111111111" '"a\u2028b"'
+name_sanitize_case "namenel1111111111111111111111111" '"a\u0085b"'
+name_sanitize_case "namebidi1111111111111111111111111" '"a\u202eb"'
+name_sanitize_case "namelis111111111111111111111111111" '"a\u2066b"'
+
+export SUGGEST_COMPACT_WINDOW=333333
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2
+FIX_TH="$TMP/fix-thresh"
+setup_repo_fixture "$FIX_TH"
+run_ctx "$(wt_paths "$REPO" | head -1)"
+echo "$OUT" | head -1 | grep -qxF 'ctx-now: 0 live session(s), thresholds 233333 / 283333' \
+  && ok "window 333333 thresholds" || bad "window thresh out=$OUT"
+unset SUGGEST_COMPACT_WINDOW
+export SUGGEST_COMPACT_THRESHOLD=100001
+FIX_TH2="$TMP/fix-thresh2"
+setup_repo_fixture "$FIX_TH2"
+run_ctx "$(wt_paths "$REPO" | head -1)"
+echo "$OUT" | head -1 | grep -qxF 'ctx-now: 0 live session(s), thresholds 100001 / 140001' \
+  && ok "threshold 100001" || bad "threshold out=$OUT"
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
+
+FIX_MB="$TMP/fix-3mb"
+setup_repo_fixture "$FIX_MB"
+ROOT_MB="$(wt_paths "$REPO" | head -1)"
+SID_MB="big3mb111111111111111111111111"
+write_session "$CLAUDE_CONFIG_DIR/sessions/mb.json" \
+  "{\"pid\":$$,\"sessionId\":\"$SID_MB\",\"cwd\":\"$ROOT_MB\"}"
+{
+  usage_line 0 123456 0
+  filler_line 3000000
+} >"$CLAUDE_CONFIG_DIR/projects/p/${SID_MB}.jsonl"
+run_ctx "$ROOT_MB"
+echo "$OUT" | grep -q '^123456 band=' && ok "3MB after usage" || bad "3mb out=$OUT"
 
 echo
 printf 'passed %d, failed %d\n' "$PASS" "$FAIL"

@@ -57,9 +57,28 @@ function tokenSum(usage) {
 }
 
 function usedFromUsage(usage) {
+  return tokenSum(usageSourceObject(usage));
+}
+
+function usageSourceObject(usage) {
   const iterations = Array.isArray(usage.iterations) ? usage.iterations : [];
   const messages = iterations.filter((entry) => entry?.type === 'message');
-  return tokenSum(messages.at(-1) ?? usage);
+  return messages.at(-1) ?? usage;
+}
+
+function usageFormatRecognized(usage) {
+  const source = usageSourceObject(usage);
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+    return false;
+  }
+  const fields = [
+    'input_tokens',
+    'cache_read_input_tokens',
+    'cache_creation_input_tokens',
+  ];
+  return fields.every(
+    (key) => Number.isInteger(source[key]) && source[key] >= 0,
+  );
 }
 
 function latestUsage(text) {
@@ -79,10 +98,15 @@ function latestUsage(text) {
       continue;
     }
     const usage = record?.message?.usage;
-    if (!usage) continue;
-    return { used: usedFromUsage(usage), compactedSince };
+    if (usage === undefined || usage === null) continue;
+    if (!usageFormatRecognized(usage)) {
+      return { kind: 'unrecognized' };
+    }
+    const used = usedFromUsage(usage);
+    if (used === 0) continue;
+    return { kind: 'ok', used, compactedSince };
   }
-  return null;
+  return { kind: 'no-usage' };
 }
 
 function bandForUsed(used) {
@@ -92,7 +116,10 @@ function bandForUsed(used) {
 
 function sanitizeField(value) {
   if (typeof value !== 'string') return '-';
-  return value.replace(/[\x00-\x1f\x7f]/g, ' ');
+  return value.replace(
+    /[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
+    ' ',
+  );
 }
 
 function sessionIdOk(sessionId) {
@@ -158,7 +185,7 @@ function locateTranscript(configDir, sessionId) {
   try {
     entries = readdirSync(projectsDir, { withFileTypes: true });
   } catch {
-    return { kind: 'missing' };
+    return { kind: 'unreadable' };
   }
   let bestPath = null;
   let bestMtime = -1;
@@ -177,7 +204,10 @@ function locateTranscript(configDir, sessionId) {
         bestMtime = st.mtimeMs;
         bestPath = candidate;
       }
-    } catch {}
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      unreadableDir = true;
+    }
   }
   if (bestPath !== null) return { kind: 'file', path: bestPath };
   if (unreadableDir) return { kind: 'unreadable' };
@@ -193,13 +223,13 @@ function usageFromTranscript(transcriptPath) {
   }
   try {
     const { size } = fstatSync(fd);
-    let result = null;
-    for (let span = FIRST_TAIL_BYTES; result === null; span *= 4) {
+    let result = { kind: 'no-usage' };
+    for (let span = FIRST_TAIL_BYTES; result.kind === 'no-usage'; span *= 4) {
       result = latestUsage(readTail(fd, size, span));
+      if (result.kind !== 'no-usage') break;
       if (span >= size || span >= MAX_TAIL_BYTES) break;
     }
-    if (result === null) return { kind: 'no-usage' };
-    return { kind: 'ok', ...result };
+    return result;
   } catch {
     return { kind: 'unreadable' };
   } finally {
@@ -217,7 +247,9 @@ function transcriptKind(configDir, sessionId) {
 
 const worktrees = listWorktreeRoots();
 if (worktrees === null) {
-  writeln('ctx-now: cannot read: not in a git repository');
+  writeln(
+    'ctx-now: cannot read: git worktree list failed (not in a git repository?)',
+  );
   process.exit(0);
 }
 
@@ -226,8 +258,14 @@ const sessionsDir = path.join(configDir, 'sessions');
 let sessionNames;
 try {
   sessionNames = readdirSync(sessionsDir).filter((name) => name.endsWith('.json'));
-} catch {
-  writeln('ctx-now: cannot read: no sessions directory in the Claude config directory');
+} catch (err) {
+  if (err?.code === 'ENOENT') {
+    writeln(
+      'ctx-now: cannot read: no sessions directory in the Claude config directory',
+    );
+  } else {
+    writeln('ctx-now: cannot read: sessions directory is not readable');
+  }
   process.exit(0);
 }
 
@@ -239,7 +277,8 @@ for (const name of sessionNames) {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-  } catch {
+  } catch (err) {
+    if (err?.code === 'ENOENT') continue;
     unreadableCount += 1;
     continue;
   }
@@ -262,14 +301,18 @@ for (const name of sessionNames) {
     continue;
   }
   const cwdRaw = parsed.cwd;
-  if (typeof cwdRaw !== 'string' || cwdRaw === '') {
+  if (typeof cwdRaw !== 'string' || cwdRaw === '' || !path.isAbsolute(cwdRaw)) {
     unreadableCount += 1;
     continue;
   }
   const cwd = resolvePath(cwdRaw);
   if (!worktrees.some((root) => cwdInWorktree(cwd, root))) continue;
 
-  const status = typeof parsed.status === 'string' ? sanitizeField(parsed.status) : '-';
+  const statusRaw = parsed.status;
+  const status =
+    typeof statusRaw === 'string' && /^[A-Za-z0-9_-]+$/.test(statusRaw)
+      ? statusRaw
+      : '-';
   const sessionName = typeof parsed.name === 'string' ? sanitizeField(parsed.name) : '-';
 
   sessions.push({
@@ -277,7 +320,7 @@ for (const name of sessionNames) {
     pid,
     status,
     name: sessionName,
-    dir: deepestWorktreeBasename(cwd, worktrees),
+    dir: sanitizeField(deepestWorktreeBasename(cwd, worktrees)),
   });
 }
 
@@ -291,6 +334,14 @@ const rows = sessions.map((session) => {
   }
   if (transcript.kind === 'no-usage') {
     return { ...session, tokens: null, band: null, suffix: 'no usage found' };
+  }
+  if (transcript.kind === 'unrecognized') {
+    return {
+      ...session,
+      tokens: null,
+      band: null,
+      suffix: 'usage format not recognized',
+    };
   }
   const line = {
     ...session,
