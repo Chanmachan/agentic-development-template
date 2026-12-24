@@ -1,12 +1,24 @@
 {
   "hooks": {
-    "PreToolUse": [
+    "SessionStart": [
       {
-        "matcher": "Write|Edit|MultiEdit",
+        "matcher": "startup|fork",
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh\""
+            "command": "bash \"$(git rev-parse --show-toplevel)/scripts/sync-local-docs.sh\" 2>&1 | grep -A1 '実ディレクトリ' || true"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh\"",
+            "onFailure": "block"
           }
         ]
       },
@@ -24,7 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh\""
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh\"",
+            "onFailure": "block"
           }
         ]
       }

@@ -32,19 +32,20 @@ CODEX_EXPECT=(
 )
 
 WORKTREE_EXPECT='bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
+CODEX_SESSION_EXPECT="bash \"\$(git rev-parse --show-toplevel)/scripts/sync-local-docs.sh\" 2>&1 | grep -A1 '実ディレクトリ' || true"
 
 CLAUDE_WIRING_EXPECT=(
-  'SessionStart|startup|bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
-  'SubagentStart||bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
-  'PreToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
+  'SessionStart|startup|fork|bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
+  'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
   'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
-  'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
+  'PostToolUse|Write|Edit|MultiEdit|NotebookEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'Stop||bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
 )
 
 CODEX_WIRING_EXPECT=(
-  'PreToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
+  "SessionStart|startup|fork|$CODEX_SESSION_EXPECT"
+  'PreToolUse|Write|Edit|MultiEdit|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
   'PreToolUse|*|node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
@@ -154,7 +155,7 @@ for want in "${CODEX_EXPECT[@]}"; do
   idx=$((idx + 1))
 done
 
-pc_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
+pc_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 gg_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 other_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 pl_of="$(jq -r '.hooks.PostToolUse[0].hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
@@ -166,15 +167,30 @@ sc_of="$(jq -r '.hooks.Stop[0].hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 [ -z "$sc_of" ] && ok "stop-check has no onFailure" || bad "stop-check onFailure should be absent got $sc_of"
 
 codex_of_count="$(jq '[.. | objects | select(has("onFailure"))] | length' "$CODEX_HOOKS")"
-[ "$codex_of_count" -eq 0 ] && ok "Codex has no onFailure keys" \
-  || bad "Codex onFailure count want 0 got $codex_of_count"
+[ "$codex_of_count" -eq 2 ] && ok "Codex has exactly two onFailure keys" \
+  || bad "Codex onFailure count want 2 got $codex_of_count"
+for guard in protect-config git-guard; do
+  got="$(jq -r --arg guard "/$guard.sh" '.hooks.PreToolUse[].hooks[] | select(.command | contains($guard)) | .onFailure // empty' "$CODEX_HOOKS")"
+  [ "$got" = "block" ] && ok "Codex $guard onFailure block" || bad "Codex $guard onFailure want block got $got"
+done
+[ "$(jq -c 'keys' "$CODEX_HOOKS")" = '["hooks"]' ] && ok "Codex hooks.json has no top-level key besides hooks" \
+  || bad "Codex hooks.json top-level keys: $(jq -c 'keys' "$CODEX_HOOKS")"
 
 ss_cmd="$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$CLAUDE_SETTINGS")"
-sa_cmd="$(jq -r '.hooks.SubagentStart[0].hooks[0].command' "$CLAUDE_SETTINGS")"
 [ "$ss_cmd" = "$WORKTREE_EXPECT" ] && ok "SessionStart worktree-setup unchanged" \
   || bad "SessionStart want $WORKTREE_EXPECT got $ss_cmd"
-[ "$sa_cmd" = "$WORKTREE_EXPECT" ] && ok "SubagentStart worktree-setup unchanged" \
-  || bad "SubagentStart want $WORKTREE_EXPECT got $sa_cmd"
+jq -e '.hooks | has("SubagentStart") | not' "$CLAUDE_SETTINGS" >/dev/null && ok "Claude has no SubagentStart wiring" \
+  || bad "Claude SubagentStart would sync the parent checkout, not the subagent worktree"
+jq -e '.worktree.symlinkDirectories == ["tasks"]' "$CLAUDE_SETTINGS" >/dev/null && ok "Claude worktrees symlink tasks" \
+  || bad "worktree.symlinkDirectories: $(jq -c '.worktree' "$CLAUDE_SETTINGS")"
+while IFS='|' read -r key want; do
+  got="$(jq -c --arg key "$key" 'if .attribution | has($key) then .attribution[$key] else "missing" end' "$CLAUDE_SETTINGS" 2>/dev/null)"
+  [ "$got" = "$want" ] && ok "attribution.$key is $want" || bad "attribution.$key want $want got $got"
+done <<'CASES'
+commit|""
+pr|""
+sessionUrl|false
+CASES
 
 make_exec_fixture() {
   local base dir
@@ -277,6 +293,13 @@ run_wired_stdout "$FIX" "${codex_cmds[3]}" '{}'
 [ "$RC" -eq 0 ] && ok "Codex post-lint empty input from sub" \
   || bad "Codex post-lint rc=$RC out=$OUT"
 
+run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"command":"cd .. && apply_patch < p.txt"}}'
+{ [ "$RC" -eq 2 ] && [[ "$OUT" == *"through the shell"* ]]; } && ok "Codex protect-config blocks shell apply_patch from sub" \
+  || bad "Codex protect-config shell apply_patch rc=$RC out=$OUT"
+run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"command":"git status"}}'
+[ "$RC" -eq 0 ] && ok "Codex protect-config allows an ordinary shell command from sub" \
+  || bad "Codex protect-config git status rc=$RC out=$OUT"
+
 echo 'y' > "$FIX/src2.ts"
 run_wired_stdout "$FIX" "${codex_cmds[4]}" '{"stop_hook_active":false}'
 echo "$OUT" | grep -qE '"decision": *"block"' \
@@ -284,6 +307,35 @@ echo "$OUT" | grep -qE '"decision": *"block"' \
   || bad "Codex stop-check block rc=$RC out=$OUT"
 
 rm -rf "$(dirname "$FIX")"
+
+echo "Codex SessionStart from linked worktrees"
+SESSION_CMD="$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$CODEX_HOOKS")"
+BASE="$(mktemp -d)"
+MAIN="$BASE/main repo"
+mkdir -p "$MAIN/scripts" "$MAIN/sub"
+cp "$REPO_ROOT/scripts/sync-local-docs.sh" "$MAIN/scripts/"
+echo '/tasks' > "$MAIN/.gitignore"
+: > "$MAIN/sub/.keep"
+git_quiet -C "$MAIN" init -b main
+git_quiet -C "$MAIN" add -A
+git_quiet -C "$MAIN" commit -m seed
+for wt in fresh real; do git_quiet -C "$MAIN" worktree add -b "$wt" "$BASE/$wt wt"; done
+mkdir -p "$BASE/real wt/tasks"
+[ -f "$BASE/fresh wt/scripts/sync-local-docs.sh" ] && ok "worktree fixture has the sync script" || bad "worktree fixture is incomplete"
+
+run_wired_stdout "$MAIN" "$SESSION_CMD" '{}'
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "Codex SessionStart is silent in the main checkout" \
+  || bad "Codex SessionStart main rc=$RC out=$OUT"
+run_wired_stdout "$BASE/fresh wt" "$SESSION_CMD" '{}'
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "Codex SessionStart is silent in a fresh worktree" \
+  || bad "Codex SessionStart fresh worktree rc=$RC out=$OUT"
+{ [ -L "$BASE/fresh wt/tasks" ] && [ "$BASE/fresh wt/tasks" -ef "$MAIN/tasks" ]; } && ok "Codex SessionStart links tasks to the main checkout" \
+  || bad "Codex SessionStart did not link tasks"
+run_wired_stdout "$BASE/real wt" "$SESSION_CMD" '{}'
+{ [ "$RC" -eq 0 ] && [[ "$OUT" == *"実ディレクトリ"* ]] && [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 2 ]; } \
+  && ok "Codex SessionStart prints only the two-line warning for a real tasks directory" \
+  || bad "Codex SessionStart real tasks rc=$RC out=$OUT"
+rm -rf "$BASE"
 
 echo
 echo "----------------------------------------"

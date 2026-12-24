@@ -128,7 +128,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │       │                      # ★ Edit this to match your language
 │       ├── stop-check.sh      # Block completion until tests pass (Stop)
 │       ├── git-guard.sh      # Block main commits / --no-verify / force-push at main / PR body signatures (PreToolUse:Bash)
-│       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart/SubagentStart (all profiles, see ADR 0009)
+│       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart (all profiles, see ADR 0009)
 │       └── suggest-compact.mjs # Suggest /clear when context fills (standard and strict)
 │
 ├── .codex/
@@ -190,7 +190,8 @@ These run automatically when the configured agent writes code:
 | On completion (Stop) | Blocks the session from ending until lint, typecheck (if configured), and tests pass. Auto-detects pnpm via `pnpm-lock.yaml` or `packageManager` field |
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
 | Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, `--no-verify`, and force-pushes at `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
-| On session/subagent start (SessionStart, SubagentStart — all profiles) | `worktree-setup.sh` runs `sync-local-docs.sh` so a fresh worktree's `tasks/` symlink is set up without a manual step — see ADR 0009 |
+| On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
+| Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. Wrappers such as `bash -c 'apply_patch …'`, `eval`, and `xargs` are not inspected |
 | Before commit (Lefthook `pre-commit`) | Checks `AGENTS.md` line count and ADR freshness |
 | Before commit (Lefthook `commit-msg`) | `bash scripts/check-commit-msg.sh` rejects commit messages that don't follow `.claude/rules/git.md` (`prefix: description`, single line, no agent trailers; editor comment lines ignored; `Merge`/`Revert` exempted) |
 | On every PR / push to `main` (GitHub Actions) | Agent-independent backstop: doc-health, the `tests/*.test.sh` suite, and shellcheck re-run in CI regardless of whether local hooks ran — see ADR 0007 |
@@ -226,7 +227,7 @@ Hooks are gated by `HOOK_PROFILE` (default `standard`). Set it per session to di
 | `standard` (default) | post-lint, protect-config, stop-check, suggest-compact, git-guard | Day-to-day development |
 | `strict` | all of standard (+ future hooks) | Pre-release, hardening branches |
 
-`worktree-setup` runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile.
+The SessionStart `tasks/` setup runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile.
 
 ```bash
 HOOK_PROFILE=minimal claude     # loosen Claude Code
@@ -263,12 +264,23 @@ Claude Code hooks in `.claude/settings.json` invoke scripts via `$CLAUDE_PROJECT
 
 On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **git-guard** also stops the tool when the hook itself fails: any non-zero exit other than 2, a timeout, or a script that cannot start. How older Claude Code versions treat unknown keys is unverified. **Recovery:** if a guard hook is missing or broken, fix the hook file from a normal terminal (or restore from git); broken **git-guard** can block all Bash tools, and broken **protect-config** can block Write/Edit.
 
+The same two guards carry `onFailure: "block"` on **Codex**, where `protect-config` also runs before shell commands: if either script is missing or broken, shell commands stop, and a broken `protect-config` stops edits too. How older Codex versions treat `onFailure` has not been measured. **Recovery**, from a normal terminal:
+
+```bash
+git checkout <ref> -- .claude/hooks .codex/hooks scripts/lib
+```
+
+Two things to know when changing `.codex/hooks.json`:
+
+- Codex asks for the hooks to be reviewed again (`/hooks`) after the file changes.
+- In a linked worktree, Codex uses the main checkout's `.codex/hooks.json`, so a wiring change on a worktree branch has no effect until it reaches the main checkout.
+
 `$CLAUDE_PROJECT_DIR` points at where the session started, not necessarily the active worktree — editing hooks on a worktree branch does not change which copy runs until you start a new session from that worktree.
 
 **Known limits:**
 
-- Without `jq`, protect-config (Claude / Codex) blocks every edit (exit 2; to recover, install `jq` from a normal terminal), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
-- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). What Codex does with the tool call then is unverified.
+- Without `jq`, protect-config (Claude / Codex) blocks every edit, and on Codex any shell command that mentions `apply_patch` (exit 2; to recover, install `jq` from a normal terminal; other shell commands still run), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
+- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). `onFailure: "block"` on the two guards then stops shell commands and edits, so start Codex from a checkout that has the hooks. Older Codex versions have not been measured.
 - `stop-check` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, it passes silently; add a root `Makefile` with a `test:` target.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
 
@@ -363,7 +375,16 @@ bash scripts/pm-boot.sh
 
 ### Worktree setup
 
-`tasks/` is **single-sourced in the main checkout (分岐元)**. Because it is git-ignored, a fresh `git worktree` starts without it. Claude Code runs the sync automatically on session/subagent start (`worktree-setup.sh`, all `HOOK_PROFILE` levels — see ADR 0009), so this step is a fallback for Claude Code and the required manual step for Codex and Cursor, which don't have that hook. Run it once in a new worktree:
+`tasks/` is **single-sourced in the main checkout (分岐元)**. Because it is git-ignored, a fresh `git worktree` starts without it. Whether that is set up for you depends on the tool (all `HOOK_PROFILE` levels — see ADR 0009):
+
+| Tool | Setup |
+|------|-------|
+| Claude Code, session started or forked in the worktree | Automatic: SessionStart hook (`worktree-setup.sh`) |
+| Claude Code, worktree it creates itself (`--worktree`, `isolation: "worktree"` subagents) | Automatic: `worktree.symlinkDirectories` in `.claude/settings.json` |
+| Codex, session started or forked in the worktree | Automatic: SessionStart hook in `.codex/hooks.json` |
+| Cursor | Manual |
+
+Where none of these applies (for example a worktree you add with `git worktree add` in the middle of a session), run it once in the new worktree:
 
 ```bash
 bash scripts/sync-local-docs.sh            # symlink tasks/ to the main checkout (+ copy any gitignored docs)

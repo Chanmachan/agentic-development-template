@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-06
-- Last-validated: 2026-12-24
+- Last-validated: 2026-12-25
 
 ## Context
 
@@ -124,6 +124,21 @@ defeating the point of automating the step.
 
 `AGENTS.md` / README still document the manual `bash scripts/sync-local-docs.sh` step, reworded as: automatic
 for Claude Code (this hook), still required for Codex and Cursor, which have no equivalent hook mechanism.
+
+**Addendum (2026-12-25)**: The `SubagentStart` wiring is removed: for `isolation: "worktree"` subagents
+`CLAUDE_PROJECT_DIR` points at the parent checkout, so the hook synced the parent instead of the subagent's
+worktree. Worktrees that Claude Code creates itself now get `tasks/` from `worktree.symlinkDirectories` in
+`.claude/settings.json`; `worktree-setup.sh` stays on `SessionStart` (matcher `startup|fork`) for sessions
+started in a worktree added by hand. Codex does have an equivalent hook: `.codex/hooks.json` runs
+`sync-local-docs.sh` on `SessionStart` (`startup|fork`) and passes on only the "`tasks/` is a real directory"
+warning, because Codex puts that hook's stdout into the model's context. Only Cursor still always needs the
+manual step. In the same change, Codex **protect-config** and **git-guard** gained `onFailure: "block"`
+(older Codex versions unmeasured), and Codex **protect-config** also runs before shell commands, where it
+blocks `apply_patch`: the working directory and patch source of a shell call cannot be judged reliably from
+the command text. Wrappers such as `bash -c`, `eval`, and `xargs` are not inspected. Measured on throwaway
+checkouts with Claude Code 2.1.358 and Codex 0.173.0 (hook definitions passed with `-c`, trust bypassed): the
+guards, the symlinks, and the commit attribution setting behaved as described, and a missing Codex guard
+script stopped the shell only with `onFailure: "block"`.
 
 ### (c) `contexts/*.md` also exposed as `disable-model-invocation` skills with dynamic injection
 

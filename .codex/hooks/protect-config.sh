@@ -29,6 +29,7 @@ fi
 # Block edits to lint/type/format/build configs, secrets, lockfiles, and version
 # pins. Judged input: file_path / path / notebook_path, plus every Add / Update /
 # Delete / Move to path of a patch passed to apply_patch or run through Bash.
+# A Bash command that calls apply_patch is blocked whatever its paths are.
 # Intent: "Fix the code, not the config." — never silence errors by loosening
 # config; never edit machine-managed files.
 #
@@ -42,12 +43,21 @@ fi
 #      lockfiles, version pins)
 #   4. otherwise → allow
 
+INPUT="$(cat)"
+
+BASH_TOOL_RE='"tool_name" ?: ?"Bash"'
+if [[ "$INPUT" =~ $BASH_TOOL_RE ]]; then
+  case "$INPUT" in
+    *apply_patch* | *applypatch* | *'*** Begin Patch'*) ;;
+    *) exit 0 ;;
+  esac
+fi
+
 if ! command -v jq >/dev/null 2>&1; then
   echo "BLOCKED: jq is required to inspect the edit target; failing closed." >&2
   exit 2
 fi
 
-INPUT="$(cat)"
 TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)" || TOOL_NAME=""
 FILE_PATHS="$(printf '%s' "$INPUT" | jq -r '
   .tool_input | (.file_path, .path, .notebook_path) | select(. != null)
@@ -98,5 +108,20 @@ while [ -n "$REMAINING" ]; do
     exit 2
   fi
 done
+
+if [ "$TOOL_NAME" = "Bash" ]; then
+  COMMAND="$(printf '%s' "$INPUT" | jq -r '.tool_input.command | strings' 2>/dev/null)" || COMMAND=""
+  QUOTES=$'[\\"\']*'
+  DIR_PREFIX='([^[:space:];&|()<>=]*/)?'
+  ASSIGNMENT=$'[[:alpha:]_][[:alnum:]_]*=("[^"]*"|\'[^\']*\'|[^[:space:];&|"\'])*'
+  LAUNCHER="$QUOTES$DIR_PREFIX(env|command|exec|nohup|time|sudo)|-[^[:space:]]*"
+  KEYWORD='(^|[^[:alnum:]_-])(then|do|else|elif|if|while|until)[[:space:]]'
+  COMMAND_START="(^|[;&|(){\`!$NL]|$KEYWORD)[[:space:]]*(($ASSIGNMENT|$LAUNCHER)[[:space:]]+)*"
+  SHELL_PATCH_RE="$COMMAND_START$QUOTES$DIR_PREFIX$QUOTES(apply_patch|applypatch)$QUOTES([[:space:];&|()<>\`]|\$)"
+  if [[ "$COMMAND" =~ $SHELL_PATCH_RE ]]; then
+    echo "BLOCKED: apply_patch was run through the shell. Use the apply_patch tool directly so its target paths can be checked." >&2
+    exit 2
+  fi
+fi
 
 exit 0
