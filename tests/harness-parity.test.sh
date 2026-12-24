@@ -9,6 +9,7 @@
 # both harnesses stay in sync, then re-run this test.
 #
 # Also enforces .claude/rules/tasks.md shape: no YAML frontmatter, at most 40 lines, required headings.
+# Also checks that PR template headings match across three files, and that the handoff / investigator copies share the same section.
 #
 # Run: bash tests/harness-parity.test.sh
 set -uo pipefail
@@ -108,6 +109,120 @@ if [ -f "$TASKS_RULE" ]; then
 else
   bad ".claude/rules/tasks.md is missing. Derived projects that store this rule elsewhere may remove this check from harness-parity.test.sh."
 fi
+
+PR_HEADINGS_EXPECTED="$(printf '%s\n' \
+  '## 概要' \
+  '## 変更内容' \
+  '## 変更理由' \
+  '## 動作確認方法' \
+  '## 備考（任意）')"
+
+pr_template_headings() {
+  local path="$1"
+  local start_line="${2:-1}"
+  awk -v start="$start_line" 'NR >= start && /^## / { print }' "$path"
+}
+
+check_pr_template_headings() {
+  local rel="$1"
+  local path="$REPO_ROOT/$rel"
+  local start_line="${2:-1}"
+
+  if [ ! -f "$path" ]; then
+    bad "$rel: PR template headings — file missing"
+    return
+  fi
+
+  local actual
+  actual="$(pr_template_headings "$path" "$start_line")"
+  if [ -z "$actual" ]; then
+    bad "$rel: PR template headings — no headings found"
+    return
+  fi
+
+  if [ "$actual" = "$PR_HEADINGS_EXPECTED" ]; then
+    ok "$rel: PR template headings match"
+  else
+    bad "$rel: PR template headings mismatch — got:
+$actual"
+  fi
+}
+
+git_md_pr_start=1
+git_md_path="$REPO_ROOT/.claude/rules/git.md"
+if [ -f "$git_md_path" ]; then
+  _git_pr_tpl_line="$(grep -n '^## Pull Request Template$' "$git_md_path" | head -1 | cut -d: -f1)"
+  if [ -n "$_git_pr_tpl_line" ]; then
+    git_md_pr_start=$((_git_pr_tpl_line + 1))
+  fi
+fi
+
+check_pr_template_headings ".github/pull_request_template.md"
+check_pr_template_headings ".cursor/rules/pull-request.mdc"
+check_pr_template_headings ".claude/rules/git.md" "$git_md_pr_start"
+
+extract_markdown_section() {
+  local path="$1"
+  local heading="$2"
+  local start_line end_rel last_line
+
+  start_line="$(grep -Fxn "$heading" "$path" | head -1 | cut -d: -f1)"
+  if [ -z "$start_line" ]; then
+    return
+  fi
+
+  end_rel="$(tail -n +"$((start_line + 1))" "$path" | grep -n '^## ' | head -1 | cut -d: -f1)"
+  if [ -n "$end_rel" ]; then
+    last_line=$((start_line + end_rel - 1))
+    sed -n "${start_line},${last_line}p" "$path"
+  else
+    tail -n +"$start_line" "$path"
+  fi
+}
+
+compare_sections() {
+  local label="$1"
+  local path_a="$2"
+  local path_b="$3"
+  local heading="$4"
+
+  if [ ! -f "$path_a" ]; then
+    bad "$label: $path_a is missing"
+    return
+  fi
+  if [ ! -f "$path_b" ]; then
+    bad "$label: $path_b is missing"
+    return
+  fi
+
+  local sec_a sec_b
+  sec_a="$(extract_markdown_section "$path_a" "$heading")"
+  sec_b="$(extract_markdown_section "$path_b" "$heading")"
+
+  if [ -z "$sec_a" ] || [ -z "$sec_b" ]; then
+    bad "$label: empty section ($heading)"
+    return
+  fi
+
+  if [ "$sec_a" = "$sec_b" ]; then
+    ok "$label: $heading sections match"
+  else
+    bad "$label: $heading sections differ —
+$(diff -u <(printf '%s\n' "$sec_a") <(printf '%s\n' "$sec_b") || true)"
+  fi
+}
+
+compare_sections \
+  "handoff 手順" \
+  "$REPO_ROOT/.claude/commands/handoff.md" \
+  "$REPO_ROOT/.agents/skills/handoff/SKILL.md" \
+  "## 手順"
+
+compare_sections \
+  "investigator Rules" \
+  "$REPO_ROOT/.claude/agents/investigator.md" \
+  "$REPO_ROOT/.codex/agents/investigator.toml" \
+  "## Rules"
 
 echo
 echo "----------------------------------------"

@@ -57,6 +57,7 @@ description: Use before starting non-trivial implementation work — anything to
 
 - todo ファイルをユーザに提示し、**実装に入る前に明示的な OK を得る**
 - ユーザが「進めて」と言うまで Edit / Write を実行しない (Plan Mode の本旨)
+- 承認されたら、答えの原文と時刻を todo に書く (`/clear` の後も計画の承認が有効である条件)
 - 計画への指摘があれば同じ todo ファイルを更新して再承認
 
 ### 4. 実装前に feature ブランチを切る

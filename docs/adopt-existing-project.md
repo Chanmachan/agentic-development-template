@@ -50,6 +50,33 @@
 - **manifest がサブフォルダにしか無いリポジトリ**: `stop-check` は repo の最上位だけを見るので、無言で通る。最上位に `test:` ターゲットのある `Makefile` を置く。個人のオーバーレイなら `.git/info/exclude` にも足す (足さないと未追跡の変更と見なされ、毎回検査が走る)。
 - **機密**: クライアント案件の名前・パス・接続情報を、テンプレートや `~/.claude/` の全プロジェクト共通の設定に持ち出さない。
 
+## 文脈を減らす設定 (任意)
+
+使わないツールと skill の説明は、毎回の文脈に載る。テンプレートの既定には入れていないので、要る人だけ `.claude/settings.local.json` (自分だけ) か `.claude/settings.json` (チームで合意した場合) に足す。
+
+```json
+{
+  "disableWorkflows": true,
+  "permissions": { "deny": ["ReportFindings"] },
+  "skillOverrides": {
+    "<skill 名>": "user-invocable-only"
+  }
+}
+```
+
+| 設定 | 効果 | 止まる物 |
+|---|---|---|
+| `disableWorkflows` | Workflow ツールと組み込みの workflow コマンドが無くなる | `repo-audit` skill (走査を Workflow で回す) |
+| `permissions.deny` に `ReportFindings` | ツールの定義ごと文脈から消える | レビュー結果の一覧表示。テンプレートの `/multi-review` は使っていない。組み込みの `/code-review` への影響は未確認 |
+| `skillOverrides` | skill ごとに見せ方を変える。`name-only` (名前だけ載せる) / `user-invocable-only` (Claude には見せず `/` では呼べる) / `off` (どちらからも隠す) | 隠した skill を Claude が自分から使うこと |
+
+- 既存の `permissions.deny` がある場合は、置き換えずに要素を足す。
+- `disableWorkflows` をチームの `.claude/settings.json` に入れると、個人の設定の `enableWorkflows: true` では戻せない。自分だけ止めるなら `.claude/settings.local.json` に入れる。
+- `skillOverrides` に書く名前は人によって違う。`/skill-doctor` (v2.1.252 以降) で、文脈を使うのに呼ばれていない skill を見てから決める。`/skills` のメニューでも切り替えられる (`.claude/settings.local.json` に書かれる)。
+- marketplace から入れた plugin の skill には `skillOverrides` が効かない。`/plugin` で plugin ごと無効にする。
+- 2026-12-24 に Claude Code 2.1.358 で 1 回ずつ実測: 上の 3 つはどれも効き、marketplace の plugin の skill だけが一覧に残った。
+- 足した後は、新しいセッションの `/context` で減ったことを確かめる。
+
 ## 派生先の改善をテンプレートへ戻す
 
 派生先で育ったハーネスの改善は、テンプレートへ戻すと次のプロジェクトが最初から使える。手順は ADR 0010 / ADR 0011 に記録している:
