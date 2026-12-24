@@ -5,9 +5,12 @@
 ## Layout
 
 - `tasks/tasks.jsonl` — status registry. One JSON object per line, one line per task; `done` lines stay as the ledger.
-- `tasks/<id>-todo.md` — plan / checklist of one task. No privileged single `todo.md`.
+- `tasks/<id>-todo.md` — the plan, written for the approver: design, scope, decisions needed, what approval accepts. Aim for about 3,000 characters. No privileged single `todo.md`.
+- `tasks/<id>-notes.md` — the notes, written for whoever resumes: current state, approval quotes with time, findings, review outcomes, what to keep at landing. A task without one keeps all of this in its todo.
+- `tasks/<id>-brief-<n>.md` — one worker brief (`<n>` = 1, 2, …), written after approval: line numbers, functions, tests.
+- Notes and briefs are not in the registry; find them by name. A child slice that shares the parent's todo also shares the parent's notes, and names its briefs with its own `id`.
 - `tasks/done/<id>.md` — self-contained record once MERGED (概要 / branch / commits / PR / 検証結果).
-- `tasks/reference/` — briefs, conventions, check scripts. Not tasks, not in the registry.
+- `tasks/reference/` — conventions, check scripts. Not tasks, not in the registry.
 - `tasks/backlog.md` — out-of-scope gaps, one `- [ ]` line each with its source (file:line or PR comment). Log them, don't drop them; fix one now only if it belongs in the current change. Read-only agents report gaps and the orchestrator or implementer records them.
 
 ## Registry
@@ -27,8 +30,8 @@
 
 ## Lifecycle
 
-1. Plan approved → write the todo, add a `planned` or `in_progress` line.
+1. Plan approved → quote the approval in the notes, add a `planned` or `in_progress` line.
 2. Branch cut → `in_progress` + `branch`. PR opened → `review` + `pr`. Stuck → `blocked` + the reason in `note`.
-3. MERGED → write `tasks/done/<id>.md` and reopen it to check, then set `done` in the registry, then remove the todo unless another unfinished line points at it, and set `todo` to `null` (`land-task` skill).
+3. MERGED → write `tasks/done/<id>.md` from the plan and the notes and reopen it to check, then set `done` in the registry, then remove the todo and notes unless another unfinished line points at that todo, remove the task's own briefs, and set `todo` to `null` (`land-task` skill).
 
 A `done` child does not finish its parent. Before an autonomous loop stops, check the parent's `status`: if it is not `done`, pick the next slice from the parent's todo instead of stopping.

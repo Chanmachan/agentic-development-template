@@ -32,7 +32,7 @@
 ## 手順
 
 1. **棚卸し (読むだけ)** — 既存の AI 設定 (`CLAUDE.md` / `AGENTS.md` / `.claude/` / `.cursor/` / `.codex/`)、git hooks、CI、`.gitignore`、言語・パッケージマネージャ・lint / typecheck / test のコマンド、ブランチとコミットの規約。
-2. **計画** — 上の表をこのプロジェクト用に埋め、部品ごとに共有か個人かを決めて `tasks/<id>-todo.md` に書く。テンプレートから何を持ち込み、何を持ち込まないかもここで決める。承認を得るまでファイルを変更しない。
+2. **計画** — 上の表をこのプロジェクト用に埋め、部品ごとに共有か個人かを決めて `tasks/<id>-todo.md` に書く。棚卸しで分かった事実は `tasks/<id>-notes.md` に分ける。テンプレートから何を持ち込み、何を持ち込まないかもここで決める。承認を得るまでファイルを変更しない。
 3. **持ち込む** — 必要な部品だけを持ち込む。言語依存の部分 (`post-lint.sh` / `stop-check.sh` のコマンド、`lefthook.yml` の lint・typecheck) は、このプロジェクトのツールチェーンに合わせる。既存の規約 (コミットの prefix、ブランチ名) とぶつかる部分は既存側に合わせる。
 4. **個人分を除外する** — `.git/info/exclude` に追記し、`git check-ignore -v <path>` で効いていることを、`git status --porcelain` が空であることを確かめる。
 5. **worktree に対応する** — 未追跡のファイルは新しい worktree に現れない。`tasks/` のような共有したい個人ディレクトリは symlink する。gitignored のファイルをコピーしたいなら `.worktreeinclude` (`.gitignore` と同じ書式) を使い、`.worktreeinclude` 自体も exclude する。

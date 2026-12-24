@@ -26,9 +26,15 @@ description: Use before starting non-trivial implementation work — anything to
 - 既存コードの該当箇所 (調査が広範なら `investigator` / `planner` subagent に委譲)
 - ユーザの要求文 (曖昧な部分は質問するか、合理的判断で進めて transparent に伝える)
 
-### 2. todo ファイルに書く
+### 2. 計画と記録を書く
 
-成果物は **`tasks/<id>-todo.md`** (リポジトリ規約: タスクごとに 1 ファイル、`id` は内容が分かる kebab-case slug。特権的な単一 `tasks/todo.md` は廃止)。承認後に `tasks/tasks.jsonl` へ状態行を追記する (スキーマ・ライフサイクルは `.claude/rules/tasks.md`)。以下の構造で書く:
+読む人ごとにファイルを分ける (リポジトリ規約: `id` は内容が分かる kebab-case slug。置き場の正本は `.claude/rules/tasks.md`)。
+
+- **計画** `tasks/<id>-todo.md` — 承認する人が読む。3,000 字を目安に、判断に要ることだけを書く
+- **記録** `tasks/<id>-notes.md` — 続きをやる人が読む。調べた事実、レビューの採否、承認の原文、今の状態
+- **指示書** `tasks/<id>-brief-<n>.md` — worker が読む。行番号・関数・テスト。承認の後に、記録から起こす
+
+計画のひな形:
 
 ```markdown
 # <タスク名>
@@ -40,10 +46,12 @@ description: Use before starting non-trivial implementation work — anything to
 - 取るアプローチを 3〜5 個の bullet で
 - 採用しなかった選択肢と理由も 1 行で
 
+## Scope
+- やること / やらないこと
+
 ## Steps
 1. <最小の変更単位>
 2. <最小の変更単位>
-3. ...
 
 ## Verification
 - 自動で確認できる手段 (テスト、lint、typecheck)
@@ -51,13 +59,45 @@ description: Use before starting non-trivial implementation work — anything to
 
 ## Risks
 - 想定される失敗モードと、検知方法
+
+## 決めてほしいこと
+- <選択肢・推奨・理由。無ければ「なし」>
+
+## 承認すると受け入れること
+- <挙動の変化、消える物、未確認のまま進む点>
 ```
+
+記録のひな形:
+
+```markdown
+# <タスク名> — 記録
+
+## 再開メモ
+- 今の状態 / 最後の commit / 次の一手 / 待っている物
+
+## 承認
+- <日時> <承認した物>: 「<答えの原文>」
+
+## 調べ
+- <事実> — path/to/file.ext:42
+
+## レビューの採否
+- <指摘> → 採用 / 棄却 (理由)
+
+## 指示書に入れる物
+- <worker が手を動かすのに要る細部>
+
+## 着地で残す物
+- 概要・決めた事と理由・検証結果・残り
+```
+
+承認後に `tasks/tasks.jsonl` へ状態行を追記する (`todo` には計画のパスを書く。記録と指示書は台帳に載せず、名前で辿る)。
 
 ### 3. 承認を得る
 
 - todo ファイルをユーザに提示し、**実装に入る前に明示的な OK を得る**
 - ユーザが「進めて」と言うまで Edit / Write を実行しない (Plan Mode の本旨)
-- 承認されたら、答えの原文と時刻を todo に書く (`/clear` の後も計画の承認が有効である条件)
+- 承認されたら、答えの原文と時刻を記録の「承認」に書く (`/clear` の後も計画の承認が有効である条件)
 - 計画への指摘があれば同じ todo ファイルを更新して再承認
 
 ### 4. 実装前に feature ブランチを切る
@@ -67,6 +107,7 @@ description: Use before starting non-trivial implementation work — anything to
 ### 5. 実装中の計画更新
 
 - 計画と実態が乖離したら、コードを書く前に該当 todo ファイルを更新する
+- 設計・範囲・受け入れることが変わるなら計画を直して再承認。事実や進み具合が変わっただけなら記録だけを直す
 - 「メモリに保存」ではなく todo ファイルを更新するのが原則 (現在の会話のスコープなので)
 
 ## Delegating to planner subagent

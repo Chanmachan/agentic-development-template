@@ -33,7 +33,7 @@ line_no_in_procedure() {
     echo ""
     return
   fi
-  tail -n +"$procedure_start" "$path" | grep -n "$pattern" | head -1 | cut -d: -f1
+  tail -n +"$procedure_start" "$path" | grep -n -e "$pattern" | head -1 | cut -d: -f1
 }
 
 check_file() {
@@ -166,6 +166,31 @@ check_file() {
     fi
   else
     bad "$rel: could not find ls-remote or delete headRefName in 手順 (ls-remote=$ls_remote_line delete=$head_delete_line)"
+  fi
+
+  local landing_line status_done_proc_line brief_line null_proc_line
+  landing_line="$(line_no_in_procedure "$path" '着地で残す物')"
+  status_done_proc_line="$(line_no_in_procedure "$path" 'status=done')"
+  brief_line="$(line_no_in_procedure "$path" '-brief-\[0-9\]\+')"
+  null_proc_line="$(line_no_in_procedure "$path" 'todo=null')"
+
+  if [ -n "$landing_line" ] && [ -n "$status_done_proc_line" ] && [ -n "$brief_line" ] &&
+    [ -n "$null_proc_line" ]; then
+    if [ "$landing_line" -lt "$status_done_proc_line" ] &&
+      [ "$status_done_proc_line" -lt "$brief_line" ] &&
+      [ "$brief_line" -lt "$null_proc_line" ]; then
+      ok "$rel: procedure order 着地で残す物 < status=done < brief < todo=null ($landing_line<$status_done_proc_line<$brief_line<$null_proc_line)"
+    else
+      bad "$rel: procedure order 着地/brief violated (landing=$landing_line status=done=$status_done_proc_line brief=$brief_line todo=null=$null_proc_line)"
+    fi
+  else
+    bad "$rel: could not find landing/brief order anchors in 手順 (landing=$landing_line status=done=$status_done_proc_line brief=$brief_line todo=null=$null_proc_line)"
+  fi
+
+  if echo "$proc" | grep -q '指示書は写さない'; then
+    ok "$rel: 手順 mentions 指示書は写さない"
+  else
+    bad "$rel: 手順 missing 指示書は写さない"
   fi
 
   local name

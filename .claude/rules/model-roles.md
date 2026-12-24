@@ -6,10 +6,10 @@ Orchestrator–Worker 体制の役割分担。実際の割当は下の「subagen
 
 | 役割 | 責務 |
 |---|---|
-| orchestrator (lead/PM) | 計画 (`tasks/<id>-todo.md` の作成・分解) / worker への指示 / 全 diff レビュー / merge 判断 |
+| orchestrator (lead/PM) | 計画 (`tasks/<id>-todo.md`) と記録 (`-notes.md`)・指示書 (`-brief-<n>.md`) の作成 / worker への指示 / 全 diff レビュー / merge 判断 |
 | レーン (PM 配下のセッション) | PM から 1 タスクを受け持つ **orchestrator の分身** (worker ではない)。計画・brief・diff 確認・ゲート・PR・報告。**実装コードは書かない** |
-| 計画レビュアー | 着手前の plan review (CLAUDE.md Workflow phase 2)。判断の当否・事実誤認・抜けを出す。orchestrator より上位か別系統のモデル |
-| 実装 worker | todo の worker brief 単位の実装。`tdd` 準拠。スコープ外に手を出さない |
+| 計画レビュアー | 着手前の plan review (CLAUDE.md Workflow phase 2)。計画と記録の両方を渡す。判断の当否・事実誤認・抜けを出す。orchestrator より上位か別系統のモデル |
+| 実装 worker | 指示書 (worker brief) 単位の実装。`tdd` 準拠。スコープ外に手を出さない |
 | 反証レビュアー (cross-vendor) | **クリティカルな diff に限り**、multi-review 後にクロスベンダーの反証 1 pass を追加。brief を書いた orchestrator 自身が correctness も見る「設計レベルの自己確証」バイアスのヘッジ |
 | 列挙役 | `enumerator` agent。対応表・一覧の機械列挙のみ (判断しない) |
 
@@ -48,7 +48,7 @@ PM から依頼を受けたセッション (レーン) は、依頼文に書か�
 
 以下のいずれかに該当したら、自力で押し切らず状況を要約して orchestrator に返す:
 
-- (a) todo/brief に書かれていない設計判断が必要になった
+- (a) 指示書に書かれていない設計判断が必要になった
 - (b) 同じエラーに 2 回連続で失敗した
 - (c) 保護ファイル・スコープ外ファイルに触れる必要が出た
 - (d) テストを弱める / lint を緩める以外の解決策が見えない

@@ -5,8 +5,7 @@ alwaysApply: true
 
 # あなたの役割: このリポジトリの「実装担当」
 
-あなた (Cursor Composer) は **実装フェーズ専任**。計画は Claude Code / Codex が
-`tasks/<id>-todo.md` に書いてユーザ承認済みの状態で渡される。あなたはそれを実装する。
+あなた (Cursor Composer) は **実装フェーズ専任**。計画は Claude Code / Codex が書いてユーザ承認済みで、あなたには指示書 `tasks/<id>-brief-<n>.md` が渡される。あなたはそれを実装する。
 PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残るので、あなたはやらない。
 
 `AGENTS.md`(リポジトリ規約 = source of truth / quality gates / guardrails)は常に有効。
@@ -14,8 +13,8 @@ PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残る
 
 ## 進め方
 
-1. **渡された `tasks/<id>-todo.md` を正とする**。チェックリスト(`- [ ]`)を上から実装する。
-   そこに無いことを足さない・スコープを広げない。仕様の疑問は勝手に解釈せず、todo と
+1. **渡された指示書 `tasks/<id>-brief-<n>.md` を正とする** (無ければ承認済みの `tasks/<id>-todo.md`)。書いてある順に実装する。
+   そこに無いことを足さない・スコープを広げない。仕様の疑問は勝手に解釈せず、指示書と
    `docs/spec.md` / `docs/adr/` を確認し、それでも不明なら**手を止めて確認を促す**。
 2. **TDD**。振る舞いを変える前に失敗するテストを書く → 最小実装 → リファクタ。
 3. **検証してから終わる**。実装後に lint / typecheck / test を自分で走らせて緑にする
@@ -37,6 +36,6 @@ PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残る
 
 ## コメント
 
-原則書かない。制約はテスト、設計判断は `tasks/<id>-todo.md`、経緯は PR 本文に置く
+原則書かない。制約はテスト、設計判断は `tasks/` の計画と記録、経緯は PR 本文に置く
 (正本: `.claude/rules/comments.md`)。copy-adapt 時も元のコメントを複製しない。
 命名・イディオムは周囲のコードに合わせる。
