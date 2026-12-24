@@ -71,7 +71,8 @@
 | `skillOverrides` | skill ごとに見せ方を変える。`name-only` (名前だけ載せる) / `user-invocable-only` (Claude には見せず `/` では呼べる) / `off` (どちらからも隠す) | 隠した skill を Claude が自分から使うこと |
 
 - 既存の `permissions.deny` がある場合は、置き換えずに要素を足す。
-- `skillOverrides` に書く名前は人によって違う。`/skill-doctor` で、文脈を使うのに呼ばれていない skill を見てから決める。`/skills` のメニューでも切り替えられる (`.claude/settings.local.json` に書かれる)。
+- `disableWorkflows` をチームの `.claude/settings.json` に入れると、個人の設定の `enableWorkflows: true` では戻せない。自分だけ止めるなら `.claude/settings.local.json` に入れる。
+- `skillOverrides` に書く名前は人によって違う。`/skill-doctor` (v2.1.252 以降) で、文脈を使うのに呼ばれていない skill を見てから決める。`/skills` のメニューでも切り替えられる (`.claude/settings.local.json` に書かれる)。
 - marketplace から入れた plugin の skill には `skillOverrides` が効かない。`/plugin` で plugin ごと無効にする。
 - 2026-12-24 に Claude Code 2.1.358 で 1 回ずつ実測: 上の 3 つはどれも効き、marketplace の plugin の skill だけが一覧に残った。
 - 足した後は、新しいセッションの `/context` で減ったことを確かめる。

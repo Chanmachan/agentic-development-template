@@ -15,7 +15,7 @@ See: @AGENTS.md
 
 > 正本のスキーマ・ライフサイクルは `.claude/rules/tasks.md`。以下は Claude 固有の運用補足。
 
-- セッション開始時はまず `tasks/tasks.jsonl` で in-flight (status≠done) を把握し、関連する `tasks/{id}-todo.md` と `tasks/done/` の最新ノートを読んで直近の経緯を掴む。
+- セッション開始時はまず `bash scripts/sync-tasks.sh inflight` で未完の行だけを見て (`tasks/tasks.jsonl` は丸ごと読まない)、関連する `tasks/{id}-todo.md` と `tasks/done/` の最新ノートを読んで直近の経緯を掴む。
 - タスクごとに `tasks/{id}-todo.md` を持つ。特権的な単一 todo.md は廃止。
 - 状態が動いたら (ブランチ作成 / PR open / blocked / merged) registry の当該行を**id キーで upsert** する (`id` ごとに 1 行、重複追記しない)。書き込みは `bash scripts/sync-tasks.sh upsert <id> ...` だけで行う。
 - `tasks/done/{id}.md` は self-contained に保つ (概要 / ブランチ / コミット / PR / 検証結果)。done 行は台帳として jsonl に残す。
@@ -26,8 +26,7 @@ See: @AGENTS.md
 - 調査タスクは `investigator` subagent に委譲する (メイン文脈の汚染を防ぐ)。
 - セッションが長くなったら `/compact` より `/clear` を優先する (要約より破棄のほうが文脈をクリーンに保てる)。
 - 大規模リファクタはコンテキスト消費 20% 未満の段階で着手する。
-- `tasks/tasks.jsonl` は丸ごと読まず、`bash scripts/sync-tasks.sh inflight` で未完の行だけを見る。
-- 20KB を超えるファイルは丸ごと読まない。見出しや関数の場所を `grep -n` で見てから、要る範囲だけを読む。
+- 20KB を超えるファイルは丸ごと読まない。見出しや関数の場所を `grep -n` で見てから、要る範囲だけを読む。例外はレビュー対象の計画と diff で、範囲を分けて全部読む。
 - `git show <rev>:<path>` の出力も同じ。先に `grep -n` に通して場所を見てから、範囲を絞って読む。
 
 ## Skills and subagents
@@ -36,7 +35,7 @@ See: @AGENTS.md
 - `.agents/skills/` — `fix-review`, `handoff`, `land-task`, `multi-review`, `review-cycle`, `verify-guide` (Codex workflow / オンデマンドロード)
 - `.claude/agents/` — `planner`, `code-reviewer`, `investigator`, `enumerator` (委譲時にロード)
 - `.claude/commands/` — `/fix-review`, `/review-cycle`, `/tacit-review`, `/multi-review`, `/handoff`, `/land-task`, `/verify-guide`, `/weekly-progress`, `/focus`
-- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`pitfalls-<domain>.md` だけ `paths` 付き。セッション開始時に 5 本を一読 (`tasks/tasks.jsonl` のスキャンは上記 Task tracking の明示指示)。
+- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`pitfalls-<domain>.md` だけ `paths` 付き。セッション開始時に 5 本を一読 (未完タスクの確認は上記 Task tracking の明示指示)。
 
 ## Hook profiles and contexts
 

@@ -9,6 +9,7 @@
 # both harnesses stay in sync, then re-run this test.
 #
 # Also enforces .claude/rules/tasks.md shape: no YAML frontmatter, at most 40 lines, required headings.
+# Also checks that PR template headings match across three files, and that the handoff / investigator copies share the same section.
 #
 # Run: bash tests/harness-parity.test.sh
 set -uo pipefail
