@@ -226,7 +226,7 @@ Hooks are gated by `HOOK_PROFILE` (default `standard`). Set it per session to di
 | `standard` (default) | post-lint, protect-config, stop-check, suggest-compact, git-guard | Day-to-day development |
 | `strict` | all of standard (+ future hooks) | Pre-release, hardening branches |
 
-`worktree-setup` runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile (ADR 0010).
+`worktree-setup` runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile.
 
 ```bash
 HOOK_PROFILE=minimal claude     # loosen Claude Code
