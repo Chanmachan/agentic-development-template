@@ -18,7 +18,7 @@
 #
 # 注意:
 #   - tasks/ はコピーせず分岐元への symlink を張る（分岐元 1 本が canonical）。
-#   - docs は分岐元が canonical。worktree で追跡中のファイルは写さない。
+#   - docs は分岐元が canonical。worktree の未追跡の同名ファイルは上書きし、追跡中のファイルは写さない。
 #   - 追加・上書きのみ（mirror ではない）。分岐元で削除されたファイルは worktree 側に残る。
 #   - 同期後、ignore されていないファイルが無いか git status で安全確認する（末尾の警告）。
 
@@ -67,48 +67,45 @@ tracked_in_dst() {
   git --literal-pathspecs -C "$DST" ls-files -z -- "$1" | tr -dc '\0' | wc -c | tr -d ' '
 }
 
-copy_entry() {
-  local item="$1" rel="${2%/}"
-  if [ -d "$SRC/$rel" ] && { [ ! -L "$SRC/$rel" ] || [ "$rel" = "$item" ]; }; then
-    if [ "$(tracked_in_dst "$rel")" -gt 0 ]; then
-      echo "    $rel/ には追跡中のファイルがあるので、フォルダごと写しません"
+copy_file() {
+  local item="$1" rel="$2" rest="$2" parent=""
+  while [ "$rest" != "${rest#*/}" ]; do
+    parent="$parent${rest%%/*}"
+    rest="${rest#*/}"
+    if [ -L "$DST/$parent" ] || { [ -e "$DST/$parent" ] && [ ! -d "$DST/$parent" ]; }; then
+      echo "    $rel は写しません (同期先の $parent がフォルダではありません)"
       return 0
     fi
-    mkdir -p "$DST/$rel"
-    cp -R "$SRC/$rel/." "$DST/$rel/"
+    parent="$parent/"
+  done
+  if [ -d "$DST/$rel" ] && [ ! -L "$DST/$rel" ]; then
+    echo "    $rel は写しません (同期先ではフォルダです)"
     return 0
   fi
-  mkdir -p "$DST/$(dirname "$rel")"
+  [ -z "$parent" ] || [ -d "$DST/$parent" ] || mkdir -p "$DST/$parent"
   if [ -L "$SRC/$rel" ] && [ "$rel" != "$item" ]; then
     ln -sfn "$(readlink "$SRC/$rel")" "$DST/$rel"
   else
-    cp "$SRC/$rel" "$DST/$rel"
+    [ ! -L "$DST/$rel" ] || rm "$DST/$rel"
+    cp -f "$SRC/$rel" "$DST/$rel"
   fi
 }
 
-# 空配列 + `set -u` は bash 3.2 (macOS 既定) で "unbound variable" となり worktree で
-# 即クラッシュするため、要素がある場合のみループする。
-if [ ${#PATHS[@]} -gt 0 ]; then
-  DST_INDEX="$(git -C "$DST" rev-parse --absolute-git-dir)/index"
-  SYNC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-local-docs.XXXXXX")"
-  for p in "${PATHS[@]}"; do
-    if [ ! -e "$SRC/$p" ]; then
-      continue  # 分岐元に無いものはスキップ
-    fi
-    echo "  + $p"
-    tracked="$(tracked_in_dst "$p")"
-    [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
-    if [ "$DRY_RUN" -eq 0 ]; then
-      GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
-        ls-files --others -z -- "$p" >"$SYNC_TMP/list"
-      while IFS= read -r -d '' f; do
-        copy_entry "$p" "$f"
-      done <"$SYNC_TMP/list"
-    fi
-    matched=$((matched + 1))
-  done
-  echo ""
-fi
+copy_entry() {
+  local item="$1" rel="${2%/}" child
+  if [ ! -d "$SRC/$rel" ] || { [ -L "$SRC/$rel" ] && [ "$rel" != "$item" ]; }; then
+    copy_file "$item" "$rel"
+    return 0
+  fi
+  if [ "$(tracked_in_dst "$rel")" -gt 0 ]; then
+    echo "    $rel/ には追跡中のファイルがあるので、フォルダごと写しません"
+    return 0
+  fi
+  (cd "$SRC/$rel" && find . \( -type f -o -type l \) -print0) >"$SYNC_TMP/children"
+  while IFS= read -r -d '' child; do
+    copy_file "$item" "$rel/${child#./}"
+  done <"$SYNC_TMP/children"
+}
 
 # tasks/ を分岐元への symlink にする（分岐元 1 本を正とする集中運用）。
 echo "tasks/ symlink:"
@@ -130,6 +127,35 @@ else
 fi
 
 echo ""
+
+# 空配列 + `set -u` は bash 3.2 (macOS 既定) で "unbound variable" となり worktree で
+# 即クラッシュするため、要素がある場合のみループする。
+if [ ${#PATHS[@]} -gt 0 ]; then
+  DST_INDEX="$(git -C "$DST" rev-parse --absolute-git-dir)/index"
+  SYNC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-local-docs.XXXXXX")"
+  for p in "${PATHS[@]}"; do
+    p="${p%/}"
+    if [ ! -e "$SRC/$p" ]; then
+      continue  # 分岐元に無いものはスキップ
+    fi
+    echo "  + $p"
+    tracked="$(tracked_in_dst "$p")"
+    [ "$tracked" -eq 0 ] || echo "    追跡中の $tracked 件は写しません"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      GIT_INDEX_FILE="$DST_INDEX" git --literal-pathspecs -C "$SRC" \
+        ls-files --others -z -- "$p" >"$SYNC_TMP/list"
+      if [ ! -s "$SYNC_TMP/list" ] && [ "$tracked" -eq 0 ]; then
+        printf '%s\0' "$p" >"$SYNC_TMP/list"
+      fi
+      while IFS= read -r -d '' f; do
+        copy_entry "$p" "$f"
+      done <"$SYNC_TMP/list"
+    fi
+    matched=$((matched + 1))
+  done
+  echo ""
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "[dry-run] 上記 $matched 項目のコピーと tasks symlink を実行します（実行はしていません）。"
   exit 0
@@ -138,11 +164,9 @@ fi
 echo "$matched 項目を同期し、tasks/ symlink を設定しました。"
 
 # 安全確認: コピー同期したパス配下に git-ignore されていないファイルが無いか検出する。
-# このスクリプトは「ignore 済み docs だけを持ち込む」前提なので、ここで何か出たら
-# .gitignore の列挙漏れの可能性が高い。git status は ignore 済みを隠すため、
-# ここに現れる = 追跡対象になりうる / 追跡中ファイルを書き換えた、のいずれか。
+# このスクリプトは「ignore 済み docs だけを持ち込む」前提なので、ここに現れる = 追跡対象になりうる。
 if [ ${#PATHS[@]} -gt 0 ]; then
-  leaked="$(git -C "$DST" status --porcelain --untracked-files=all -- "${PATHS[@]}" 2>/dev/null || true)"
+  leaked="$(git -C "$DST" status --porcelain --untracked-files=all -- "${PATHS[@]}" 2>/dev/null | grep '^??' || true)"
   if [ -n "$leaked" ]; then
     echo ""
     echo "⚠️  警告: 同期したファイルの一部が git-ignore されていません（コミット禁止）:"

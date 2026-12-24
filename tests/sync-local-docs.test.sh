@@ -376,7 +376,11 @@ add_worktree wt-case13b
 FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
 mkdir -p "$FIX_MAIN/main/outer2/nested"
 git -C "$FIX_MAIN/main/outer2/nested" init -q
+git -C "$FIX_MAIN/main/outer2/nested" config user.email "fixture@example.com"
+git -C "$FIX_MAIN/main/outer2/nested" config user.name "Fixture"
 echo inner2 >"$FIX_MAIN/main/outer2/nested/inner.txt"
+git -C "$FIX_MAIN/main/outer2/nested" add inner.txt
+git -C "$FIX_MAIN/main/outer2/nested" commit -qm "inner"
 printf '%s\n' 'outer2/' >>"$FIX_MAIN/main/.gitignore"
 git -C "$FIX_MAIN/main" add .gitignore
 git -C "$FIX_MAIN/main" commit -qm "nested 2"
@@ -385,13 +389,15 @@ echo wt-inner >"$FIX_WT/outer2/nested/inner.txt"
 git -C "$FIX_WT" add outer2/nested/inner.txt
 git -C "$FIX_WT" commit -qm "track nested on wt"
 echo main-inner-overwrite >"$FIX_MAIN/main/outer2/nested/inner.txt"
+echo other-from-main >"$FIX_MAIN/main/outer2/nested/other.txt"
 
 inject_paths "$FIX_SCRIPT" '"outer2"'
 run_sync
-if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/outer2/nested/inner.txt")" = 'wt-inner' ]; then
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/outer2/nested/inner.txt")" = 'wt-inner' ] && \
+   [ "$(cat "$FIX_WT/outer2/nested/other.txt")" = 'other-from-main' ]; then
   ok "13b nested folder with tracked file in wt index: branch version kept"
 else
-  bad "13b nested tracked file overwritten"
+  bad "13b nested tracked inner or other.txt wrong"
 fi
 
 prepare_fixture
@@ -430,7 +436,8 @@ echo 'main-overwrite' >"$FIX_MAIN/main/realdir2/data.txt"
 
 inject_paths "$FIX_SCRIPT" '"linkdir2"'
 run_sync
-if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/linkdir2/data.txt")" = 'wt-data' ]; then
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/linkdir2/data.txt")" = 'wt-data' ] && \
+   printf '%s' "$out" | grep -q 'フォルダごと写しません'; then
   ok "14b symlink PATH with tracked under: wt version kept"
 else
   bad "14b tracked under symlink path overwritten"
@@ -472,6 +479,318 @@ if [ "$rc" -eq 0 ] && [ "$tmp_left" -eq 0 ]; then
   ok "16 TMPDIR temp dir empty after sync"
 else
   bad "16 leftovers in TMPDIR ($tmp_left items)"
+fi
+
+prepare_fixture
+add_worktree wt-case17a
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p"
+echo 'main-x-file' >"$FIX_MAIN/main/p/x"
+printf '%s\n' 'p/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17a main"
+mkdir -p "$FIX_WT/p/x"
+echo 'wt-nested' >"$FIX_WT/p/x/x"
+git -C "$FIX_WT" add p/x/x
+git -C "$FIX_WT" commit -qm "17a wt"
+echo 'main-x-overwrite' >"$FIX_MAIN/main/p/x"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/p/x/x")" = 'wt-nested' ] && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17a main file p/x vs tracked p/x/x: branch file kept"
+else
+  bad "17a tracked p/x/x overwritten rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17g
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p/d"
+echo 'main-dx' >"$FIX_MAIN/main/p/d/x"
+echo 'main-z' >"$FIX_MAIN/main/p/z.md"
+printf '%s\n' 'p/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17g main"
+mkdir -p "$FIX_WT/p"
+rm -rf "$FIX_WT/p/d"
+echo 'wt-d-file' >"$FIX_WT/p/d"
+git -C "$FIX_WT" add p/d
+git -C "$FIX_WT" commit -qm "17g wt"
+echo 'main-dx-v2' >"$FIX_MAIN/main/p/d/x"
+echo 'main-z-v2' >"$FIX_MAIN/main/p/z.md"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/p/d")" = 'wt-d-file' ] && \
+   printf '%s' "$out" | grep -q '写しません' && \
+   [ "$(cat "$FIX_WT/p/z.md")" = 'main-z-v2' ] && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17g main dir p/d vs tracked file p/d: z.md still syncs"
+else
+  bad "17g p/d or z.md wrong rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17b
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p"
+echo 't-main' >"$FIX_MAIN/main/t.md"
+ln -s ../t.md "$FIX_MAIN/main/p/link"
+printf '%s\n' 'p/' 't.md' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17b main"
+mkdir -p "$FIX_WT/p/link"
+echo 'wt-under-link' >"$FIX_WT/p/link/t.md"
+git -C "$FIX_WT" add p/link/t.md
+git -C "$FIX_WT" commit -qm "17b wt"
+echo 't-main-v2' >"$FIX_MAIN/main/t.md"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/p/link/t.md")" = 'wt-under-link' ] && \
+   [ ! -L "$FIX_WT/p/link" ] && [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17b symlink p/link not replacing tracked p/link/t.md"
+else
+  bad "17b symlink replaced tracked path rc=$rc link=$(ls -la "$FIX_WT/p/link" 2>&1)"
+fi
+
+prepare_fixture
+add_worktree wt-case17c
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p/sub"
+echo 'main-f' >"$FIX_MAIN/main/p/sub/f"
+printf '%s\n' 'p/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17c main"
+mkdir -p "$FIX_WT/real" "$FIX_WT/p"
+echo 'wt-f' >"$FIX_WT/real/f"
+ln -s ../real "$FIX_WT/p/sub"
+git -C "$FIX_WT" add p/sub real/f
+git -C "$FIX_WT" commit -qm "17c wt"
+echo 'main-f-v2' >"$FIX_MAIN/main/p/sub/f"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/real/f")" = 'wt-f' ] && \
+   printf '%s' "$out" | grep -q '写しません' && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17c dst symlink p/sub: tracked real/f not overwritten via main folder"
+else
+  bad "17c real/f overwritten rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17c2
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p/sub"
+echo 'main-f' >"$FIX_MAIN/main/p/sub/f"
+printf '%s\n' 'p/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17c2 main"
+mkdir -p "$FIX_WT/real" "$FIX_WT/p"
+echo 'wt-f2' >"$FIX_WT/real/f"
+ln -s ../real "$FIX_WT/p/sub"
+git -C "$FIX_WT" add real/f
+git -C "$FIX_WT" commit -qm "17c2 wt"
+echo 'main-f-v2' >"$FIX_MAIN/main/p/sub/f"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/real/f")" = 'wt-f2' ] && \
+   printf '%s' "$out" | grep -q '写しません' && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17c2 untracked dst symlink p/sub: tracked real/f not overwritten"
+else
+  bad "17c2 real/f overwritten rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17d
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p" "$FIX_WT/p"
+echo 'wt-keep-t' >"$FIX_WT/p/t.md"
+git -C "$FIX_WT" add p/t.md
+git -C "$FIX_WT" commit -qm "17d wt t"
+echo 't-main' >"$FIX_MAIN/main/p/t.md"
+ln -s t.md "$FIX_MAIN/main/p/cur"
+printf '%s\n' 'p/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17d main"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+rm -f "$FIX_MAIN/main/p/cur"
+echo 'cur-real-main' >"$FIX_MAIN/main/p/cur"
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/p/t.md")" = 'wt-keep-t' ] && \
+   [ ! -L "$FIX_WT/p/cur" ] && [ "$(cat "$FIX_WT/p/cur")" = 'cur-real-main' ] && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17d cur file swap after symlink sync: t.md kept"
+else
+  bad "17d t.md or cur wrong rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17e
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/p" "$FIX_MAIN/main/other"
+echo 'canonical-other' >"$FIX_MAIN/main/other/target.md"
+other_abs="$(cd "$FIX_MAIN/main/other" && pwd)/target.md"
+printf '%s\n' 'p/' 'other/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17e main"
+echo 'main-f' >"$FIX_MAIN/main/p/f"
+mkdir -p "$FIX_WT/p"
+ln -s "$other_abs" "$FIX_WT/p/f"
+
+inject_paths "$FIX_SCRIPT" '"p"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_MAIN/main/other/target.md")" = 'canonical-other' ] && \
+   [ ! -L "$FIX_WT/p/f" ] && [ "$(cat "$FIX_WT/p/f")" = 'main-f' ] && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17e untracked dst symlink p/f does not alter main other file"
+else
+  bad "17e main other file changed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case17f
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/hold"
+echo 'hold-main' >"$FIX_MAIN/main/hold/inside.md"
+mkdir -p "$FIX_MAIN/main/alias"
+echo 'alias-main' >"$FIX_MAIN/main/alias/inside.md"
+printf '%s\n' 'hold/' 'alias/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "17f main"
+mkdir -p "$FIX_WT/hold"
+echo 'wt-inside' >"$FIX_WT/hold/inside.md"
+git -C "$FIX_WT" add hold/inside.md
+git -C "$FIX_WT" commit -qm "17f wt"
+ln -s hold "$FIX_WT/alias"
+echo 'hold-v2' >"$FIX_MAIN/main/hold/inside.md"
+
+inject_paths "$FIX_SCRIPT" '"alias"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/hold/inside.md")" = 'wt-inside' ] && \
+   printf '%s' "$out" | grep -q '写しません' && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "17f PATH is untracked symlink to folder with tracked files"
+else
+  bad "17f tracked inside overwritten rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case18
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/priv"
+git -C "$FIX_MAIN/main/priv" init -q
+mkdir -p "$FIX_MAIN/main/priv/docs"
+echo 'priv-doc' >"$FIX_MAIN/main/priv/docs/readme.md"
+mkdir -p "$FIX_MAIN/main/real18/sub"
+echo 'sub-data' >"$FIX_MAIN/main/real18/sub/file.txt"
+ln -s real18 "$FIX_MAIN/main/link18"
+mkdir -p "$FIX_MAIN/main/slash18"
+echo 'slash' >"$FIX_MAIN/main/slash18/x"
+ln -s slash18 "$FIX_MAIN/main/linkslash18"
+printf '%s\n' 'priv/' 'link18/' 'linkslash18/' 'real18/' 'slash18/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "18 main"
+
+inject_paths "$FIX_SCRIPT" '"priv/docs"' '"link18/sub"' '"linkslash18/"'
+run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/priv/docs/readme.md")" = 'priv-doc' ] && \
+   [ "$(cat "$FIX_WT/link18/sub/file.txt")" = 'sub-data' ] && \
+   [ "$(cat "$FIX_WT/linkslash18/x")" = 'slash' ] && \
+   [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "18 nested priv/docs, linkdir/sub, trailing-slash symlink sync"
+else
+  bad "18 partial sync failed rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case19
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/failcopy"
+echo 'z' >"$FIX_MAIN/main/failcopy/z.local"
+printf '%s\n' 'failcopy/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "19"
+
+inject_paths "$FIX_SCRIPT" '"failcopy"'
+TMPDIR="/no/such/synctmpdir/$$" run_sync
+main_tasks="$(cd "$FIX_MAIN/main/tasks" && pwd -P)"
+wt_tasks="$(cd "$FIX_WT/tasks" && pwd -P 2>/dev/null)" || wt_tasks=""
+if [ "$rc" -ne 0 ] && [ -L "$FIX_WT/tasks" ] && [ "$wt_tasks" = "$main_tasks" ]; then
+  ok "19 tasks symlink even when TMPDIR makes copy fail"
+else
+  bad "19 tasks symlink missing after copy fail rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case20
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/warn20"
+echo 'main-t' >"$FIX_MAIN/main/warn20/t.md"
+printf '%s\n' 'warn20/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "20"
+mkdir -p "$FIX_WT/warn20"
+echo 'tracked' >"$FIX_WT/warn20/t.md"
+git -C "$FIX_WT" add warn20/t.md
+git -C "$FIX_WT" commit -qm "20 wt"
+echo 'dirty' >"$FIX_WT/warn20/t.md"
+
+inject_paths "$FIX_SCRIPT" '"warn20"'
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/warn20/t.md")" = 'dirty' ] && \
+   ! printf '%s' "$out" | grep -q '警告'; then
+  ok "20 no leak warning when only tracked file edited"
+else
+  bad "20 unexpected warning or edit lost rc=$rc"
+fi
+
+prepare_fixture
+add_worktree wt-case21
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/outer21/nested"
+git -C "$FIX_MAIN/main/outer21/nested" init -q
+git -C "$FIX_MAIN/main/outer21/nested" config user.email "fixture@example.com"
+git -C "$FIX_MAIN/main/outer21/nested" config user.name "Fixture"
+echo 'inner21' >"$FIX_MAIN/main/outer21/nested/inner.txt"
+git -C "$FIX_MAIN/main/outer21/nested" add inner.txt
+git -C "$FIX_MAIN/main/outer21/nested" commit -qm "nested commit"
+printf '%s\n' 'outer21/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "21"
+
+inject_paths "$FIX_SCRIPT" '"outer21"'
+run_sync
+run_sync
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/outer21/nested/inner.txt")" = 'inner21' ]; then
+  ok "21 nested repo with commit: two syncs rc 0"
+else
+  bad "21 double sync failed rc=$rc"
 fi
 
 echo
