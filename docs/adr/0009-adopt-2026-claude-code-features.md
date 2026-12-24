@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-06
-- Last-validated: 2026-11-18
+- Last-validated: 2026-12-24
 
 ## Context
 
@@ -74,6 +74,24 @@ failing. Re-verified against a throwaway two-worktree fixture (main + child) inv
 neither worktree's root: the old relative wiring failed outright to locate the script, the new absolute
 wiring succeeded and produced the correct symlink. See ADR 0008 (f-1) for the accompanying extension of the
 self-protection perimeter to `.claude/settings.json` itself, motivated by this same review.
+
+**Addendum (2026-12-24)**: The other five Claude hooks (besides `worktree-setup`) now invoke via
+`bash "$CLAUDE_PROJECT_DIR/.claude/hooks/…"` and `node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"`
+(replacing relative `bash .claude/hooks/…`). **protect-config** and **git-guard** carry Claude Code v2.1.295+
+`onFailure: "block"`, so the tool stops when the hook fails for any reason other than intentional `exit 2`
+(timeout or failure to start included); how older Claude Code versions treat unknown keys is unverified. Side
+effect: a missing or broken guard script blocks all Bash tools (via **git-guard**) or Write/Edit (via
+**protect-config**) — recover from a normal terminal outside Claude or restore from git. **`stop-check.sh`**
+`cd`s to the repo/worktree root via `git rev-parse --show-toplevel` immediately after `hook_profile_skip`.
+`$CLAUDE_PROJECT_DIR` still denotes where the session started (the worktree hook-editing caveat is unchanged).
+
+**Measured (2026-12-24, throwaway repo, once each, after `cd sub`):** Claude Code 2.1.357 — legacy relative
+wiring let `main` commits and `biome.json` edits through; absolute wiring plus `onFailure: "block"` blocked
+both; deleting the script or using `exit 1` also blocked `ls`. Cursor CLI 2026.12.23 loads
+`.claude/settings.json` hooks and blocked the same cases with the new wiring.
+
+**Unverified:** Codex on a real machine (tests only execute the wired command strings from a subdirectory);
+how older Claude Code versions treat unknown hook keys.
 
 Instead, `.claude/hooks/worktree-setup.sh` is wired to **`SessionStart`** (matcher `startup`) and
 **`SubagentStart`** (no matcher), both confirmed as purely additive, "Context only" events with no

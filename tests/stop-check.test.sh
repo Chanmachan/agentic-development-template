@@ -47,6 +47,11 @@ run_stop() { # $1=hook path $2=fixture dir $3=json -> $RC, $OUT
   OUT="$(cd "$2" && printf '%s' "$3" | PATH="$2/bin:$PATH" bash "$1" 2>/dev/null)"
   RC=$?
 }
+run_stop_sub() { # $1=hook path $2=fixture dir $3=json -> $RC, $OUT
+  mkdir -p "$2/sub"
+  OUT="$(cd "$2/sub" && printf '%s' "$3" | PATH="$2/bin:$PATH" bash "$1" 2>/dev/null)"
+  RC=$?
+}
 is_block() { echo "$OUT" | grep -qE '"decision": *"block"'; }
 
 for HOOK in "${HOOKS[@]}"; do
@@ -125,7 +130,38 @@ for HOOK in "${HOOKS[@]}"; do
   run_stop "$HOOK" "$PASSDIR" '{"stop_hook_active":false}'
   { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "passing checks stay silent" || bad "passing should be silent (rc=$RC out=$OUT)"
   rm -rf "$PASSDIR"
+
+  SUBDIR="$(make_fixture 1)"
+  echo 'x' > "$SUBDIR/src.ts"
+  run_stop_sub "$HOOK" "$SUBDIR" '{"stop_hook_active":false}'
+  is_block && ok "subfolder cwd code change blocks on failing checks" \
+    || bad "subfolder cwd code change should block (rc=$RC out=$OUT)"
+  rm -rf "$SUBDIR"
+
+  SUBMD="$(make_fixture 1)"
+  mkdir -p "$SUBMD/sub"
+  echo 'n' > "$SUBMD/note.md"
+  run_stop_sub "$HOOK" "$SUBMD" '{"stop_hook_active":false}'
+  { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "subfolder cwd md-only stays silent" \
+    || bad "subfolder cwd md-only should skip (rc=$RC out=$OUT)"
+  rm -rf "$SUBMD"
 done
+
+NGIT="$(mktemp -d)"
+echo '{}' > "$NGIT/package.json"
+: > "$NGIT/pnpm-lock.yaml"
+mkdir -p "$NGIT/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$NGIT/bin/pnpm"
+chmod +x "$NGIT/bin/pnpm"
+echo 'x' > "$NGIT/src.ts"
+for HOOK in "${HOOKS[@]}"; do
+  label="${HOOK#"$REPO_ROOT"/}"
+  OUT="$(cd "$NGIT" && printf '{"stop_hook_active":false}' | PATH="$NGIT/bin:$PATH" bash "$HOOK" 2>/dev/null)"
+  RC=$?
+  { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "$label outside git stays silent" \
+    || bad "$label outside git should be silent (rc=$RC out=$OUT)"
+done
+rm -rf "$NGIT"
 
 echo
 echo "----------------------------------------"

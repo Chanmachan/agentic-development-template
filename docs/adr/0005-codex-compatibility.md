@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-06-08
-- Last-validated: 2026-11-18
+- Last-validated: 2026-12-24
 
 ## Context
 
@@ -28,6 +28,10 @@ Claude Code のサポートを維持したまま、Codex 互換レイヤーを�
 - `CLAUDE.md` は Claude Code 固有の指示として維持し、Codex が安全に動くための必須ファイルにはしない。
 
 `.claude/` は削除しない。Claude Code 利用者は既存の挙動を維持し、Codex 利用者は同等の repo-local settings を使えるようにする。
+
+### 追記 (2026-12-24): 起動パスと `/hooks`
+
+`.codex/hooks.json` の各 `command` は `bash "$(git rev-parse --show-toplevel)/.codex/hooks/…"`（`suggest-compact` のみ `node … .mjs`）の形にし、セッション cwd がサブディレクトリでもスクリプトを解決できるようにした。定義変更後は Codex で `/hooks` を開いてプロジェクト hook を信頼し直す必要がある可能性がある（実機では未確認）。worktree ごとに要るかも未確認。
 
 ## Consequences
 

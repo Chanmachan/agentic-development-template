@@ -36,7 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/protect-config.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh\"",
+            "onFailure": "block"
           }
         ]
       },
@@ -45,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/suggest-compact.mjs"
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs\""
           }
         ]
       },
@@ -54,7 +55,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/git-guard.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh\"",
+            "onFailure": "block"
           }
         ]
       }
@@ -65,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/post-lint.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh\""
           }
         ]
       }
@@ -75,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/stop-check.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh\""
           }
         ]
       }

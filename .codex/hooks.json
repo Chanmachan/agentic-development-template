@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .codex/hooks/protect-config.sh"
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh\""
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .codex/hooks/suggest-compact.mjs"
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs\""
           }
         ]
       },
@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .codex/hooks/git-guard.sh"
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh\""
           }
         ]
       }
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .codex/hooks/post-lint.sh"
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh\""
           }
         ]
       }
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .codex/hooks/stop-check.sh"
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/stop-check.sh\""
           }
         ]
       }

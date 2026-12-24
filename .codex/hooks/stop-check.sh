@@ -4,6 +4,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/profile.sh"
 hook_profile_skip stop-check
 
+top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$top" ]; then cd "$top"; fi
+
 # Prevent infinite loop when stop hook re-triggers itself
 input="$(cat)"
 if echo "$input" | jq -e '.stop_hook_active // false' >/dev/null 2>&1; then
