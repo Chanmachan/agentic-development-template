@@ -50,6 +50,7 @@ developer_instructions = """
 - 引用は短く。長いコードブロックを貼らない (要約して file:line で参照させる)
 - 関係ない領域に脱線しない
 - 報告は 30 行以内を目安に (英語/日本語など言語非依存の上限)
+- **subagent を起こさない**。Bash から `claude` / `codex` / `agent` などの agent CLI も起動しない。範囲が広すぎるときは調べた所までを返し、残りを Gaps に書く
 
 ## Output
 

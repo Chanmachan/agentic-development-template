@@ -9,7 +9,7 @@ See: @AGENTS.md
 3. **Implement** — `tdd` skill に従い、失敗するテスト → 最小実装 → リファクタの順で進める。
 4. **Verify** — lint / typecheck / test を通す (`stop-check.sh` が強制)。
 5. **Commit** — `.claude/rules/git.md` に従う。`main` への直接コミットと `--no-verify` は `git-guard.sh` がブロックする。PR レビュー対応は `/fix-review`。指摘ゼロまで自動で回すなら `/review-cycle`、暗黙の前提を洗うなら `/tacit-review`。
-6. **Archive** — MERGED したら `tasks/tasks.jsonl` の当該行を `status:"done"` + `done` パスに更新し、`tasks/{id}-todo.md` の内容を `tasks/done/{id}.md` に移す。`id` は内容が一目で分かる slug。
+6. **Archive** — MERGED したら `tasks/done/{id}.md` に記録を書いて開き直し、`tasks/tasks.jsonl` の当該行を `status:"done"` + `done` パスに更新してから、元の todo を消す (未完の別の行が指していれば残す)。`/land-task` がこの順で行う。`id` は内容が一目で分かる slug。
 
 ## Task tracking
 
@@ -17,7 +17,7 @@ See: @AGENTS.md
 
 - セッション開始時はまず `tasks/tasks.jsonl` で in-flight (status≠done) を把握し、関連する `tasks/{id}-todo.md` と `tasks/done/` の最新ノートを読んで直近の経緯を掴む。
 - タスクごとに `tasks/{id}-todo.md` を持つ。特権的な単一 todo.md は廃止。
-- 状態が動いたら (ブランチ作成 / PR open / blocked / merged) registry の当該行を**id キーで upsert** する (`id` ごとに 1 行、重複追記しない)。worktree からは `bash scripts/sync-tasks.sh upsert <id> ...` で更新する。
+- 状態が動いたら (ブランチ作成 / PR open / blocked / merged) registry の当該行を**id キーで upsert** する (`id` ごとに 1 行、重複追記しない)。書き込みは `bash scripts/sync-tasks.sh upsert <id> ...` だけで行う。
 - `tasks/done/{id}.md` は self-contained に保つ (概要 / ブランチ / コミット / PR / 検証結果)。done 行は台帳として jsonl に残す。
 - `tasks/` は git 管理外。分岐元 1 本を正とし (全 worktree で共有)、共有は PR 本文経由で行う。
 
@@ -26,6 +26,9 @@ See: @AGENTS.md
 - 調査タスクは `investigator` subagent に委譲する (メイン文脈の汚染を防ぐ)。
 - セッションが長くなったら `/compact` より `/clear` を優先する (要約より破棄のほうが文脈をクリーンに保てる)。
 - 大規模リファクタはコンテキスト消費 20% 未満の段階で着手する。
+- `tasks/tasks.jsonl` は丸ごと読まず、`bash scripts/sync-tasks.sh inflight` で未完の行だけを見る。
+- 20KB を超えるファイルは丸ごと読まない。見出しや関数の場所を `grep -n` で見てから、要る範囲だけを読む。
+- `git show <rev>:<path>` の出力も同じ。先に `grep -n` に通して場所を見てから、範囲を絞って読む。
 
 ## Skills and subagents
 
