@@ -15,11 +15,20 @@ function positiveNumber(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const contextWindow = positiveNumber(process.env.SUGGEST_COMPACT_WINDOW, 1_000_000);
+const envWindow = positiveNumber(process.env.SUGGEST_COMPACT_WINDOW, null);
 const threshold = positiveNumber(
   process.env.SUGGEST_COMPACT_THRESHOLD,
-  Math.floor(contextWindow * 0.7),
+  envWindow === null ? 200_000 : Math.floor(envWindow * 0.7),
 );
+const explicitThreshold2 = positiveNumber(process.env.SUGGEST_COMPACT_THRESHOLD_2, null);
+
+function resolveThreshold2() {
+  if (explicitThreshold2 !== null && explicitThreshold2 > threshold) return explicitThreshold2;
+  if (envWindow !== null && envWindow > threshold) return threshold + (envWindow - threshold) / 2;
+  return Math.floor((threshold * 7) / 5);
+}
+
+const threshold2 = resolveThreshold2();
 const FIRST_TAIL_BYTES = 256 * 1024;
 const MAX_TAIL_BYTES = 16 * 1024 * 1024;
 
@@ -29,6 +38,20 @@ function readTail(fd, size, span) {
   readSync(fd, buf, 0, buf.length, start);
   const text = buf.toString('utf8');
   return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
+}
+
+function tokenSum(usage) {
+  return (
+    (usage.input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  );
+}
+
+function usedFromUsage(usage) {
+  const iterations = Array.isArray(usage.iterations) ? usage.iterations : [];
+  const messages = iterations.filter((entry) => entry?.type === 'message');
+  return tokenSum(messages.at(-1) ?? usage);
 }
 
 function latestUsage(text) {
@@ -44,19 +67,14 @@ function latestUsage(text) {
     if (record?.isSidechain) continue;
     const usage = record?.message?.usage;
     if (!usage) continue;
-    return (
-      (usage.input_tokens ?? 0) +
-      (usage.cache_read_input_tokens ?? 0) +
-      (usage.cache_creation_input_tokens ?? 0)
-    );
+    return usedFromUsage(usage);
   }
   return null;
 }
 
 function bandForUsed(used) {
   if (used < threshold) return 0;
-  const mid = threshold + (contextWindow - threshold) / 2;
-  return used >= mid ? 2 : 1;
+  return used >= threshold2 ? 2 : 1;
 }
 
 function sanitizeSessionId(sessionId) {
@@ -73,9 +91,8 @@ function tryClaimBandStamp(sessionId, band) {
     const fd = openSync(stampPath(sessionId, band), 'wx');
     closeSync(fd);
     return true;
-  } catch (err) {
-    if (err?.code === 'EEXIST') return false;
-    return true;
+  } catch {
+    return false;
   }
 }
 

@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-05-11
-- Last-validated: 2026-07-23
+- Last-validated: 2026-12-24
 
 ## Context
 
@@ -68,13 +68,13 @@ esac
 
 ### 4. suggest-compact フックの追加 (standard 以上)
 
-Node.js 実装で、ツール使用イベントの累積トークン数を概算し、閾値 (デフォルト 70% = 約 140k tokens) を超えたら additionalContext で `/clear` か Subagent 切り出しを推奨するメッセージを返す。
+Node.js 実装で、transcript の `message.usage` から文脈使用量を読み (sidechain 除外、`iterations` がある応答は最後の `type: "message"` のみ)、1 段目閾値 (デフォルト 200k tokens。`SUGGEST_COMPACT_THRESHOLD` 未設定時は `SUGGEST_COMPACT_WINDOW` が明示されていればその 70%、どちらも無ければ 200k) 以上になったら additionalContext で `/clear` か Subagent 切り出しを推奨するメッセージを返す。2 段目は、`SUGGEST_COMPACT_THRESHOLD_2` が 1 段目より大きければその値。そうでなければ、明示された窓が 1 段目より大きいとき 1 段目と窓の中点、それ以外は `floor((1 段目 × 7) / 5)` (デフォルト 280k)。
 
 実装ファイル: `.claude/hooks/suggest-compact.mjs`
 
 入力は `stdin` から JSON で受け取り、`hookSpecificOutput.additionalContext` を返す Claude Code の標準スキーマに従う。
 
-メッセージは毎回出さず、`session_id` ごとに帯 (1: 閾値〜閾値と窓の中間、2: 中間以上) を初めて跨いだときに 1 回だけ出す。帯 2 を出すと帯 1 も消費済みとし、閾値未満に戻ると両方のスタンプを消して再び出せるようにする。スタンプは `SUGGEST_COMPACT_STATE_DIR` (未設定なら `os.tmpdir()`) に `open(..., 'wx')` で原子的に確保する。`session_id` が無い入力では従来どおり毎回出す。
+メッセージは毎回出さず、`session_id` ごとに帯 (1: 1 段目閾値以上かつ 2 段目未満、2: 2 段目以上) を初めて跨いだときに 1 回だけ出す。帯 2 を出すと帯 1 も消費済みとし、閾値未満に戻ると両方のスタンプを消して再び出せるようにする。スタンプは `SUGGEST_COMPACT_STATE_DIR` (未設定なら `os.tmpdir()`) に `open(..., 'wx')` で原子的に確保できたときだけ鳴らす (作れないときは無音)。`session_id` が無い入力では従来どおり毎回出す。
 
 ### 5. settings.json の更新
 
