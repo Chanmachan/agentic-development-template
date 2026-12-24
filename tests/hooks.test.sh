@@ -192,6 +192,19 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
   run_hook "$HOOK" "$T"
   { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "default 200000 -> band 1" \
     || bad "200000 must be band 1, rc=$RC out=$OUT"
+
+  T="$TMP/def-input-210k.jsonl"; usage_line 210000 0 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "input_tokens alone 210k -> band 1" \
+    || bad "input_tokens 210k band 1, rc=$RC out=$OUT"
+  T="$TMP/def-cache-read-210k.jsonl"; usage_line 0 210000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "cache_read alone 210k -> band 1" \
+    || bad "cache_read 210k band 1, rc=$RC out=$OUT"
+  T="$TMP/def-cache-create-210k.jsonl"; usage_line 0 0 210000 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "cache_creation alone 210k -> band 1" \
+    || bad "cache_creation 210k band 1, rc=$RC out=$OUT"
   T="$TMP/def-279999.jsonl"; usage_line 0 279999 0 >"$T"
   run_hook "$HOOK" "$T"
   { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "default 279999 -> band 1" \
@@ -490,6 +503,23 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
   { [ "$RC" -eq 0 ] && warned; } && ok "no session id: speaks (1st)" || bad "no sid 1st, rc=$RC out=$OUT"
   run_hook "$HOOK" "$B1"
   { [ "$RC" -eq 0 ] && warned; } && ok "no session id: speaks every time" || bad "no sid 2nd, rc=$RC out=$OUT"
+
+  run_sid "$HOOK" "$B2" s-skip-b1
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "new session: band 2 first speaks" \
+    || bad "band 2 first must speak, rc=$RC out=$OUT"
+  run_sid "$HOOK" "$B1" s-skip-b1
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "after band 2 first, band 1 silent" \
+    || bad "band 1 after consumed band 2, rc=$RC out=$OUT"
+
+  run_sid "$HOOK" "$B2" s-rearm-b2
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "re-arm session: band 2 speaks" \
+    || bad "re-arm band 2 first, rc=$RC out=$OUT"
+  run_sid "$HOOK" "$B0" s-rearm-b2
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "drop to band 0 -> silent" \
+    || bad "band 0 after band 2, rc=$RC out=$OUT"
+  run_sid "$HOOK" "$B2" s-rearm-b2
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "after drop, band 2 speaks again" \
+    || bad "band 2 re-arm after drop, rc=$RC out=$OUT"
 
   unset HOOK_PROFILE SUGGEST_COMPACT_STATE_DIR
 done

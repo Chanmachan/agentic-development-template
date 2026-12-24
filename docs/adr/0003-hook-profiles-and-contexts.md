@@ -68,7 +68,7 @@ esac
 
 ### 4. suggest-compact フックの追加 (standard 以上)
 
-Node.js 実装で、transcript の `message.usage` から文脈使用量を読み (sidechain 除外、`iterations` がある応答は最後の `type: "message"` のみ)、1 段目閾値 (デフォルト 200k tokens。`SUGGEST_COMPACT_THRESHOLD` 未設定時は `SUGGEST_COMPACT_WINDOW` が明示されていればその 70%、どちらも無ければ 200k) を超えたら additionalContext で `/clear` か Subagent 切り出しを推奨するメッセージを返す。2 段目は `SUGGEST_COMPACT_THRESHOLD_2`、窓との中点、または `floor((1 段目 × 7) / 5)` (デフォルト 280k) で決める。
+Node.js 実装で、transcript の `message.usage` から文脈使用量を読み (sidechain 除外、`iterations` がある応答は最後の `type: "message"` のみ)、1 段目閾値 (デフォルト 200k tokens。`SUGGEST_COMPACT_THRESHOLD` 未設定時は `SUGGEST_COMPACT_WINDOW` が明示されていればその 70%、どちらも無ければ 200k) 以上になったら additionalContext で `/clear` か Subagent 切り出しを推奨するメッセージを返す。2 段目は、`SUGGEST_COMPACT_THRESHOLD_2` が 1 段目より大きければその値。そうでなければ、明示された窓が 1 段目より大きいとき 1 段目と窓の中点、それ以外は `floor((1 段目 × 7) / 5)` (デフォルト 280k)。
 
 実装ファイル: `.claude/hooks/suggest-compact.mjs`
 

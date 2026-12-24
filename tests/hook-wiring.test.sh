@@ -212,7 +212,7 @@ echo "Claude wired execution from subfolder"
 FIX="$(make_exec_fixture)"
 export HOOK_PROFILE=strict
 export CLAUDE_PROJECT_DIR="$FIX"
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_WINDOW
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
 
 PC_CMD="${claude_cmds[0]}"
 GG_CMD="${claude_cmds[2]}"
