@@ -19,6 +19,23 @@ MEMORY_NAMES=(
   git-commit-no-tail-pipe
 )
 
+extract_procedure_block() {
+  local path="$1"
+  awk '/^## 手順$/,/^## 使い方$/ { if ($0 ~ /^## 使い方$/) exit; print }' "$path"
+}
+
+line_no_in_procedure() {
+  local path="$1"
+  local pattern="$2"
+  local procedure_start
+  procedure_start="$(grep -n '^## 手順$' "$path" | head -1 | cut -d: -f1)"
+  if [ -z "$procedure_start" ]; then
+    echo ""
+    return
+  fi
+  tail -n +"$procedure_start" "$path" | grep -n "$pattern" | head -1 | cut -d: -f1
+}
+
 check_file() {
   local rel="$1"
   local path="$REPO_ROOT/$rel"
@@ -72,6 +89,51 @@ check_file() {
     fi
   fi
 
+  if grep -q 'headRefOid' "$path" && grep -q 'baseRefName' "$path"; then
+    ok "$rel includes headRefOid and baseRefName"
+  else
+    bad "$rel missing headRefOid and/or baseRefName"
+  fi
+
+  if grep -q 'rc 0' "$path"; then
+    ok "$rel mentions rc 0"
+  else
+    bad "$rel missing rc 0"
+  fi
+
+  local merged_line delete_line done_proc_line done_upsert_line sibling_line null_line
+  merged_line="$(line_no_in_procedure "$path" 'state=MERGED')"
+  delete_line="$(line_no_in_procedure "$path" 'git push origin --delete')"
+  done_proc_line="$(line_no_in_procedure "$path" 'tasks/done/<task-id>\.md')"
+  done_upsert_line="$(line_no_in_procedure "$path" 'status=done')"
+  sibling_line="$(line_no_in_procedure "$path" 'done でない別の行')"
+  null_line="$(line_no_in_procedure "$path" 'todo=null')"
+
+  if [ -n "$merged_line" ] && [ -n "$delete_line" ] && [ -n "$done_proc_line" ] &&
+    [ -n "$done_upsert_line" ] && [ -n "$sibling_line" ] && [ -n "$null_line" ]; then
+    if [ "$merged_line" -lt "$delete_line" ] &&
+      [ "$delete_line" -lt "$done_proc_line" ] &&
+      [ "$done_proc_line" -lt "$done_upsert_line" ] &&
+      [ "$done_upsert_line" -lt "$sibling_line" ] &&
+      [ "$sibling_line" -lt "$null_line" ]; then
+      ok "$rel: procedure order MERGED < delete < done < done-upsert < sibling < todo=null ($merged_line<$delete_line<$done_proc_line<$done_upsert_line<$sibling_line<$null_line)"
+    else
+      bad "$rel: procedure order violated (MERGED=$merged_line delete=$delete_line done=$done_proc_line done-upsert=$done_upsert_line sibling=$sibling_line todo=null=$null_line)"
+    fi
+  else
+    bad "$rel: could not find all order anchors in 手順 (MERGED=$merged_line delete=$delete_line done=$done_proc_line done-upsert=$done_upsert_line sibling=$sibling_line todo=null=$null_line)"
+  fi
+
+  local status_done_upsert
+  status_done_upsert="$(tail -n +"$procedure_start" "$path" | grep -n 'sync-tasks.sh upsert.*status=done' | head -1 || true)"
+  if [ -z "$status_done_upsert" ]; then
+    bad "$rel: no status=done upsert line in 手順"
+  elif [[ "${status_done_upsert#*:}" == *todo=null* ]]; then
+    bad "$rel: status=done upsert must not include todo=null"
+  else
+    ok "$rel: status=done upsert has no todo=null"
+  fi
+
   local name
   for name in "${MEMORY_NAMES[@]}"; do
     if grep -qF "$name" "$path"; then
@@ -85,6 +147,16 @@ check_file() {
 for f in "${FILES[@]}"; do
   check_file "$f"
 done
+
+cmd_path="$REPO_ROOT/.claude/commands/land-task.md"
+skill_path="$REPO_ROOT/.agents/skills/land-task/SKILL.md"
+cmd_proc="$(extract_procedure_block "$cmd_path")"
+skill_proc="$(extract_procedure_block "$skill_path")"
+if [ "$cmd_proc" = "$skill_proc" ]; then
+  ok "land-task command and skill: 手順 sections identical"
+else
+  bad "land-task command and skill: 手順 sections differ"
+fi
 
 echo
 echo "----------------------------------------"

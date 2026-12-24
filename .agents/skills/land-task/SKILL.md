@@ -23,30 +23,32 @@ description: Use after the user approves merge, to perform the mechanical landin
    PR 番号が引数にあればそれを優先。
 
 2. **マージ可否を確認**（安全弁）
-   - まず `gh pr view <pr> --json headRefOid --jq .headRefOid` で head の **full sha** を固定する。
-   - 承認依頼に sha が書かれていて、それと違うなら **merge せず停止**して報告する(承認後に commit が積まれている)。
-   - `gh pr view <pr> --json state,mergeStateStatus,mergeable` と `gh pr checks <pr>` で
-     **CI が全 green** かつ未マージであることを確認。
-   - green でない / すでに closed 等なら **merge せず停止**して状況を報告する。
-   - `git fetch origin` の後、`git merge-base --is-ancestor origin/main <full sha>` が **rc 0** であること。
-     rc 1 は枝が最新の main を含まない。**merge も枝の更新もせず**停止して報告する。
+   - まず `gh pr view <pr> --json state,baseRefName,headRefName,headRefOid,mergeStateStatus,mergeable` を取る。`baseRefName` が `main` でなければ **merge せず停止**して報告する。`main` なら `state` で分ける。
+   - `MERGED`: 前回の途中からの再開。手順 2 の残りと手順 3 の merge 行を飛ばし、手順 3 の MERGED の確認から続ける。
+   - `CLOSED`: **merge せず停止**して状況を報告する。
+   - `OPEN`: 次をすべて満たすこと。1 つでも満たさなければ **merge せず停止**して報告する。
+     - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。
+     - `gh pr checks <pr>` で **CI が全 green** であること。
+     - `git fetch origin` の後、`git merge-base --is-ancestor origin/main <full sha>` が **rc 0** であること。0 以外(枝が最新の main を含まない、または commit が手元に無い)は **merge も枝の更新もせず**停止して報告する。
 
 3. **squash merge**（main の履歴慣習に合わせる）
-   - `gh pr merge <pr> --squash --match-head-commit <full sha>`
+   - 手順 2 で `state` が `MERGED` だった場合は merge 行を飛ばす。それ以外は `gh pr merge <pr> --squash --match-head-commit <full sha>` を実行する。
    - `--delete-branch` は付けない(local 後始末が worktree に及ぶ恐れがある)。
    - `gh pr view <pr> --json state,mergedAt,mergeCommit` で `state=MERGED` を確かめる。確かめるまで先へ進まない。
-   - 確かめた後に remote の枝だけを消す: `git push origin --delete <branch>`。既に無いというエラーは無視してよい。
+   - 確かめた後に remote の枝だけを消す: `git push origin --delete <headRefName>`。台帳の `branch` ではなく PR の `headRefName` を使う。自動で枝を消す設定の repo では既に無いというエラーが普通なので無視してよい。
 
 4. **記録を done/ へ写す**（self-contained に）
-   - `tasks/done/<task-id>.md` に、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果)と todo の内容を書く。
+   - `tasks/done/<task-id>.md` が既に在れば上書きせず開き、足りない分だけ足す。
+   - 無ければ、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果)と todo の内容を書く。
    - todo を別の task と共有しているとき(子スライスが親の todo を指す場合)は、完了サマリと、todo の中の**該当スライスの節だけ**を写す。
    - done を開き直し、完了サマリと写した節が在ることを確かめる。確かめるまで手順 5 に進まない。
 
 5. **台帳(tasks.jsonl)を done に更新し、元の todo を消す**
-   - `bash scripts/sync-tasks.sh upsert <task-id> status=done branch=null todo=null done=tasks/done/<task-id>.md updated=<今日の日付> note="MERGED <日付> PR#<pr> squash (<merge commit 短縮>)"`
+   - `bash scripts/sync-tasks.sh upsert <task-id> status=done branch=null done=tasks/done/<task-id>.md updated=<今日の日付> note="MERGED <日付> PR#<pr> squash (<merge commit 短縮>)"`
    - `updated` は今日の日付(`YYYY-MM-DD`)。
-   - 台帳の中に、同じ `todo` を指す `status` が done でない別の行があれば、todo は消さない。無ければ消す。
+   - 台帳の中に、同じ `todo` を指す `status` が done でない別の行があれば、todo のファイルを残す。無ければ消す。
    - `tasks/` は git 管理外で、消すと戻せない。迷ったら残して報告する。
+   - 最後に `bash scripts/sync-tasks.sh upsert <task-id> todo=null`。先に `todo=null` にすると途中で止まったとき消す対象が分からなくなる。
 
 6. **ローカル同期**
    - `git fetch --prune origin` で削除済み remote ブランチを掃除し、`origin/main` を最新化。
