@@ -2,7 +2,7 @@
 # Fixture tests for .claude/hooks/ (and the mirrored .codex/ ports).
 # Run: bash tests/hooks.test.sh
 set -uo pipefail
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_WINDOW HOOK_PROFILE
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE="${NODE:-node}"
@@ -20,6 +20,11 @@ usage_line() {
     "${4:-}" "$1" "$2" "$3"
 }
 
+usage_line_iters() {
+  printf '{"type":"assistant","message":{"usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s,"iterations":%s}}}\n' \
+    "$1" "$2" "$3" "$4"
+}
+
 # filler_line <bytes> — a record with no usage, used to inflate the file size
 filler_line() {
   printf '{"type":"user","message":{"content":"%s"}}\n' "$(head -c "$1" /dev/zero | tr '\0' 'x')"
@@ -27,6 +32,10 @@ filler_line() {
 
 run_hook() { # $1=hook path, $2=transcript path -> $RC, $OUT
   OUT="$(printf '{"transcript_path":"%s"}' "$2" | "$NODE" "$REPO_ROOT/$1" 2>/dev/null)"
+  RC=$?
+}
+run_sid() { # $1=hook path, $2=transcript path, $3=session id -> $RC, $OUT
+  OUT="$(printf '{"transcript_path":"%s","session_id":"%s"}' "$2" "$3" | "$NODE" "$REPO_ROOT/$1" 2>/dev/null)"
   RC=$?
 }
 warned() { echo "$OUT" | grep -q 'suggest-compact'; }
@@ -46,24 +55,24 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
     || bad "file size must not drive the estimate, rc=$RC out=$OUT"
 
   T="$TMP/over.jsonl"
-  usage_line 2000 700000 50000 >"$T"
+  usage_line 0 250000 0 >"$T"
   run_hook "$HOOK" "$T"
-  { [ "$RC" -eq 0 ] && warned; } && ok "752k real tokens -> warns" \
+  { [ "$RC" -eq 0 ] && warned; } && ok "250k real tokens -> warns (default band 1)" \
     || bad "should warn over default threshold, rc=$RC out=$OUT"
-  echo "$OUT" | grep -q 'band 1 of 2' && ok "752k real tokens -> band 1" \
+  echo "$OUT" | grep -q 'band 1 of 2' && ok "250k real tokens -> band 1" \
     || bad "expected band 1 in message, out=$OUT"
 
   T="$TMP/under-default.jsonl"
-  usage_line 0 650000 0 >"$T"
+  usage_line 0 150000 0 >"$T"
   run_hook "$HOOK" "$T"
-  { [ "$RC" -eq 0 ] && ! warned; } && ok "650k -> silent (default threshold 700k)" \
-    || bad "650k must not warn under a 1M window, rc=$RC out=$OUT"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "150k -> silent (default threshold 200k)" \
+    || bad "150k must not warn under default threshold, rc=$RC out=$OUT"
 
   T="$TMP/over-default.jsonl"
-  usage_line 0 750000 0 >"$T"
+  usage_line 0 210000 0 >"$T"
   run_hook "$HOOK" "$T"
-  { [ "$RC" -eq 0 ] && warned; } && ok "750k -> warns (default threshold 700k)" \
-    || bad "750k must warn, rc=$RC out=$OUT"
+  { [ "$RC" -eq 0 ] && warned; } && ok "210k -> warns (default threshold 200k)" \
+    || bad "210k must warn, rc=$RC out=$OUT"
 
   export SUGGEST_COMPACT_THRESHOLD=100000
   run_hook "$HOOK" "$TMP/fat-file-small-context.jsonl"
@@ -102,7 +111,7 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
     || bad "subagent usage must not count, rc=$RC out=$OUT"
 
   T="$TMP/big-tail.jsonl"
-  { usage_line 0 750000 0; filler_line 900000; } >"$T"
+  { usage_line 0 250000 0; filler_line 900000; } >"$T"
   run_hook "$HOOK" "$T"
   { [ "$RC" -eq 0 ] && warned; } && ok "usage found behind a 900KB trailing record" \
     || bad "tail window too small, rc=$RC out=$OUT"
@@ -125,6 +134,165 @@ for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; 
   run_hook "$HOOK" "$TMP/over.jsonl"
   { [ "$RC" -eq 0 ] && ! warned; } && ok "HOOK_PROFILE=minimal -> silent" \
     || bad "minimal must no-op, rc=$RC out=$OUT"
+  export HOOK_PROFILE=strict
+
+  export SUGGEST_COMPACT_THRESHOLD=200000
+  T="$TMP/iters-top-over-last-under.jsonl"
+  usage_line_iters 400000 0 0 \
+    '[{"type":"message","input_tokens":0,"cache_read_input_tokens":250000,"cache_creation_input_tokens":0},{"type":"message","input_tokens":0,"cache_read_input_tokens":150000,"cache_creation_input_tokens":0}]' \
+    >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "iterations: top sum over threshold, last message under -> silent" \
+    || bad "must use last message not top sum, rc=$RC out=$OUT"
+
+  T="$TMP/iters-last-over.jsonl"
+  usage_line_iters 100000 0 0 \
+    '[{"type":"message","input_tokens":0,"cache_read_input_tokens":100000,"cache_creation_input_tokens":0},{"type":"message","input_tokens":0,"cache_read_input_tokens":210000,"cache_creation_input_tokens":0}]' \
+    >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned; } && ok "iterations: last message over threshold -> warns" \
+    || bad "last message should drive band, rc=$RC out=$OUT"
+
+  T="$TMP/iters-first-over-last-under.jsonl"
+  usage_line_iters 100000 0 0 \
+    '[{"type":"message","input_tokens":0,"cache_read_input_tokens":210000,"cache_creation_input_tokens":0},{"type":"message","input_tokens":0,"cache_read_input_tokens":150000,"cache_creation_input_tokens":0}]' \
+    >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "iterations: first message over, last under -> silent" \
+    || bad "must not use first message, rc=$RC out=$OUT"
+
+  T="$TMP/iters-advisor-tail.jsonl"
+  usage_line_iters 100000 0 0 \
+    '[{"type":"message","input_tokens":0,"cache_read_input_tokens":150000,"cache_creation_input_tokens":0},{"type":"advisor_message","input_tokens":300000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}]' \
+    >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "iterations: advisor tail ignored, last message under -> silent" \
+    || bad "advisor_message must not count, rc=$RC out=$OUT"
+
+  T="$TMP/iters-empty-top-over.jsonl"
+  usage_line_iters 250000 0 0 '[]' >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned; } && ok "iterations: empty array falls back to top sum -> warns" \
+    || bad "empty iterations must use top, rc=$RC out=$OUT"
+
+  T="$TMP/iters-no-message.jsonl"
+  usage_line_iters 250000 0 0 \
+    '[{"type":"advisor_message","input_tokens":0,"cache_read_input_tokens":100000,"cache_creation_input_tokens":0},null]' \
+    >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned; } && ok "iterations: no message entries falls back to top sum -> warns" \
+    || bad "missing message must use top, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_THRESHOLD
+
+  T="$TMP/def-199999.jsonl"; usage_line 0 199999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "default 199999 -> silent" \
+    || bad "199999 below default threshold, rc=$RC out=$OUT"
+  T="$TMP/def-200000.jsonl"; usage_line 0 200000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "default 200000 -> band 1" \
+    || bad "200000 must be band 1, rc=$RC out=$OUT"
+  T="$TMP/def-279999.jsonl"; usage_line 0 279999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "default 279999 -> band 1" \
+    || bad "279999 must be band 1, rc=$RC out=$OUT"
+  T="$TMP/def-280000.jsonl"; usage_line 0 280000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "default 280000 -> band 2" \
+    || bad "280000 must be band 2, rc=$RC out=$OUT"
+
+  export SUGGEST_COMPACT_WINDOW=1000000
+  T="$TMP/win-699999.jsonl"; usage_line 0 699999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "window 1M: 699999 -> silent" \
+    || bad "699999 below 700k threshold, rc=$RC out=$OUT"
+  T="$TMP/win-700000.jsonl"; usage_line 0 700000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "window 1M: 700000 -> band 1" \
+    || bad "700000 band 1, rc=$RC out=$OUT"
+  T="$TMP/win-849999.jsonl"; usage_line 0 849999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "window 1M: 849999 -> band 1" \
+    || bad "849999 band 1, rc=$RC out=$OUT"
+  T="$TMP/win-850000.jsonl"; usage_line 0 850000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "window 1M: 850000 -> band 2" \
+    || bad "850000 band 2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_WINDOW
+
+  export SUGGEST_COMPACT_THRESHOLD=100000
+  T="$TMP/th1-139999.jsonl"; usage_line 0 139999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "threshold 100k only: 139999 -> band 1" \
+    || bad "139999 band 1, rc=$RC out=$OUT"
+  T="$TMP/th1-140000.jsonl"; usage_line 0 140000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "threshold 100k only: 140000 -> band 2" \
+    || bad "140000 band 2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_THRESHOLD
+
+  export SUGGEST_COMPACT_THRESHOLD_2=250000
+  T="$TMP/t2-249999.jsonl"; usage_line 0 249999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "threshold_2=250k: 249999 -> band 1" \
+    || bad "249999 band 1, rc=$RC out=$OUT"
+  T="$TMP/t2-250000.jsonl"; usage_line 0 250000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "threshold_2=250k: 250000 -> band 2" \
+    || bad "250000 band 2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_THRESHOLD_2
+  export SUGGEST_COMPACT_WINDOW=1000000
+  export SUGGEST_COMPACT_THRESHOLD_2=750000
+  T="$TMP/t2-win-750k.jsonl"; usage_line 0 750000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "window 1M + threshold_2=750k: 750000 -> band 2" \
+    || bad "750000 band 2 with explicit t2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_WINDOW SUGGEST_COMPACT_THRESHOLD_2
+
+  for bad_t2 in 200000 150000 not-a-number; do
+    export SUGGEST_COMPACT_THRESHOLD_2=$bad_t2
+    T="$TMP/t2-invalid-$bad_t2.jsonl"; usage_line 0 279999 0 >"$T"
+    run_hook "$HOOK" "$T"
+    { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } \
+      && ok "invalid threshold_2=$bad_t2: 279999 -> band 1" \
+      || bad "279999 band 1 with bad t2=$bad_t2, rc=$RC out=$OUT"
+    T="$TMP/t2-invalid-${bad_t2}-b2.jsonl"; usage_line 0 280000 0 >"$T"
+    run_hook "$HOOK" "$T"
+    { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } \
+      && ok "invalid threshold_2=$bad_t2: 280000 -> band 2" \
+      || bad "280000 band 2 with bad t2=$bad_t2, rc=$RC out=$OUT"
+    unset SUGGEST_COMPACT_THRESHOLD_2
+  done
+
+  export SUGGEST_COMPACT_THRESHOLD=300000
+  export SUGGEST_COMPACT_WINDOW=200000
+  T="$TMP/win-below-th-419999.jsonl"; usage_line 0 419999 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 1 of 2'; } && ok "window below threshold: 419999 -> band 1" \
+    || bad "419999 band 1, rc=$RC out=$OUT"
+  T="$TMP/win-below-th-420000.jsonl"; usage_line 0 420000 0 >"$T"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned && echo "$OUT" | grep -q 'band 2 of 2'; } && ok "window below threshold: 420000 -> band 2" \
+    || bad "420000 band 2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_WINDOW
+
+  export SUGGEST_COMPACT_STATE_DIR="$TMP/no-such-state-dir"
+  export SUGGEST_COMPACT_THRESHOLD=200000
+  T="$TMP/stamp-band1.jsonl"; usage_line 0 210000 0 >"$T"
+  T2="$TMP/stamp-band2.jsonl"; usage_line 0 290000 0 >"$T2"
+  run_sid "$HOOK" "$T" stamp-sid
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "unwritable state dir + session_id band 1 -> silent" \
+    || bad "stamp failure must silence band 1, rc=$RC out=$OUT"
+  run_sid "$HOOK" "$T2" stamp-sid
+  { [ "$RC" -eq 0 ] && ! warned; } && ok "unwritable state dir + session_id band 2 -> silent" \
+    || bad "stamp failure must silence band 2, rc=$RC out=$OUT"
+  run_hook "$HOOK" "$T"
+  { [ "$RC" -eq 0 ] && warned; } && ok "unwritable state dir without session_id -> warns" \
+    || bad "no session_id must still warn, rc=$RC out=$OUT"
+  run_hook "$HOOK" "$T2"
+  { [ "$RC" -eq 0 ] && warned; } && ok "unwritable state dir without session_id band 2 -> warns" \
+    || bad "no session_id must still warn band 2, rc=$RC out=$OUT"
+  unset SUGGEST_COMPACT_STATE_DIR SUGGEST_COMPACT_THRESHOLD
   unset HOOK_PROFILE
 done
 
@@ -273,7 +441,7 @@ done
 echo "suggest-compact profile gate"
 
 T="$TMP/profile-gate.jsonl"
-usage_line 0 750000 0 >"$T"
+usage_line 0 210000 0 >"$T"
 
 export HOOK_PROFILE=standard
 run_hook .claude/hooks/suggest-compact.mjs "$T"
@@ -288,13 +456,8 @@ unset HOOK_PROFILE
 # ---------------------------------------------------------------------------
 # suggest-compact once-per-band — speaks once per (session, band), not per call
 # ---------------------------------------------------------------------------
-run_sid() { # $1=hook path, $2=transcript path, $3=session id -> $RC, $OUT
-  OUT="$(printf '{"transcript_path":"%s","session_id":"%s"}' "$2" "$3" | "$NODE" "$REPO_ROOT/$1" 2>/dev/null)"
-  RC=$?
-}
-
-B1="$TMP/band1.jsonl"; usage_line 0 750000 0 >"$B1"
-B2="$TMP/band2.jsonl"; usage_line 0 900000 0 >"$B2"
+B1="$TMP/band1.jsonl"; usage_line 0 250000 0 >"$B1"
+B2="$TMP/band2.jsonl"; usage_line 0 300000 0 >"$B2"
 B0="$TMP/band0.jsonl"; usage_line 0 30000 0 >"$B0"
 
 for HOOK in .claude/hooks/suggest-compact.mjs .codex/hooks/suggest-compact.mjs; do
