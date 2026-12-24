@@ -1,0 +1,14 @@
+{
+  "session_id": "dummy-session",
+  "turn_id": "dummy-turn",
+  "transcript_path": "/dummy/transcript.jsonl",
+  "cwd": "/repo",
+  "hook_event_name": "PreToolUse",
+  "model": "dummy-model",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "apply_patch <<'A'\n*** Begin Patch\n*** Update File: guide.md\n@@\n-old\n+new\n*** End Patch\nA\napply_patch <<'B'\n  *** Begin Patch\n  *** Delete File: .env\n  *** End Patch\nB"
+  },
+  "tool_use_id": "dummy-tool-use"
+}

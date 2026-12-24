@@ -1,0 +1,16 @@
+{
+  "session_id": "dummy-session",
+  "transcript_path": "/dummy/transcript.jsonl",
+  "cwd": "/repo",
+  "prompt_id": "dummy-prompt",
+  "permission_mode": "acceptEdits",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "NotebookEdit",
+  "tool_input": {
+    "file_path": "/repo/src/ok.ts",
+    "notebook_path": "/repo/.git/n.ipynb",
+    "cell_id": "c1",
+    "new_source": "x=2"
+  },
+  "tool_use_id": "dummy-tool-use"
+}

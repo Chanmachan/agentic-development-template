@@ -119,6 +119,176 @@ for HOOK in "${HOOKS[@]}"; do
   [ "$RC" -eq 0 ] && ok "HOOK_PROFILE=minimal allows .env write (gate skipped)" || bad "HOOK_PROFILE=minimal should skip protect-config, rc=$RC out=$OUT"
 done
 
+for HOOK in "${HOOKS[@]}"; do
+  label="${HOOK#"$REPO_ROOT"/}"
+  echo "$label (payload fixtures)"
+  for expected in allow deny; do
+    count=0
+    for fixture in "$REPO_ROOT"/tests/fixtures/*/"$expected"-*.json; do
+      [ -f "$fixture" ] || continue
+      count=$((count + 1))
+      name="${fixture#"$REPO_ROOT"/tests/fixtures/}"
+      run_hook "$HOOK" "$(cat "$fixture")"
+      want=0
+      reason=""
+      if [ "$expected" = deny ]; then
+        want=2
+        case "${name##*/}" in
+          deny-no-paths.json | deny-blank-path.json) reason="could not find" ;;
+          deny-control-*) reason="control character" ;;
+          *) reason="is a protected" ;;
+        esac
+      fi
+      { [ "$RC" -eq "$want" ] && [[ "$OUT" == *"$reason"* ]]; } \
+        && ok "$name" || bad "$name should exit $want with '$reason' (rc=$RC out=$OUT)"
+      case "$name" in
+        */deny-control-*)
+          [ "$(printf '%s' "$OUT" | tr -d '[:cntrl:]')" = "$OUT" ] && ok "$name output has no control character" || bad "$name echoes a control character"
+          ;;
+      esac
+    done
+    [ "$count" -gt 0 ] && ok "$expected fixtures found ($count)" || bad "no $expected fixtures found"
+  done
+
+  run_hook "$HOOK" "$(cat "$REPO_ROOT/tests/fixtures/codex/deny-no-paths.json")"
+  echo "$OUT" | grep -q 'apply_patch' && ok "path-less apply_patch explains itself" || bad "path-less apply_patch needs a reason, out=$OUT"
+  run_hook "$HOOK" "$(cat "$REPO_ROOT/tests/fixtures/codex/deny-multi-second.json")"
+  echo "$OUT" | grep -qF '.claude/settings.json is a protected' && ok "deny message names the protected file" || bad "deny message should name the second file, out=$OUT"
+
+  for input in '{}' '{"command":null}' '{"command":["x"]}' '"text"'; do
+    run_hook "$HOOK" '{"tool_name":"apply_patch","tool_input":'"$input"'}'
+    [ "$RC" -eq 2 ] && ok "deny apply_patch with tool_input $input" || bad "apply_patch tool_input $input should deny (rc=$RC out=$OUT)"
+  done
+
+  for key in file_path path notebook_path; do
+    run_hook "$HOOK" '{"tool_input":{"'"$key"'":"/repo/src/o\tk.ts"}}'
+    [ "$RC" -eq 0 ] && ok "allow a tab in $key" || bad "a tab in $key should allow (rc=$RC out=$OUT)"
+    run_hook "$HOOK" '{"tool_input":{"file_path":"/repo/a.ts","path":"/repo/b.ts","notebook_path":"/repo/c.ipynb","'"$key"'":"/repo/.env"}}'
+    [ "$RC" -eq 2 ] && ok "deny when only $key is protected" || bad "$key should be checked (rc=$RC out=$OUT)"
+  done
+
+  echo "$label (path normalization)"
+  for p in "/repo/.claude//settings.json" "/repo/.claude/./settings.json" \
+           "/repo/.claude/hooks/../settings.json" ".claude/hooks/../settings.json" \
+           "./.claude///hooks/./../settings.json" ".codex/a/b/../../hooks.json" \
+           "/repo/.env/." "/repo/.env /." "/repo/.env/x/.." "../.claude/x/../settings.json" \
+           "/../.claude/x/../settings.json" "/repo/.env/ "; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 2 ] && ok "deny $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+  for p in "/repo//.env.example" "/repo/x/../.env.example" "/repo/.vscode/x/../settings.json" \
+           "../src/ok.ts" "." ".." "/" "a/.."; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
+  done
+
+  echo "$label (case-insensitive patterns)"
+  for p in "/repo/.CLAUDE/Settings.json" ".codex/HOOKS.JSON" "/repo/cargo.toml" "/repo/Pipfile.LOCK"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 2 ] && ok "deny $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+  for p in "/repo/.vscode/Settings.json" "/repo/TSCONFIG.json.example" "/repo/TSCONFIG.JSON.EXAMPLE"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
+  done
+
+  echo "$label (path iteration)"
+  for f in "$HOOK" "$(dirname "$HOOK")/lib/profile.sh" "$REPO_ROOT/scripts/lib/protected.sh"; do
+    ! grep -qF '<<' "$f" && ok "${f#"$REPO_ROOT"/} needs no temp file for redirection" || bad "${f#"$REPO_ROOT"/} uses a here-doc or here-string"
+  done
+  GLOBDIR="$(mktemp -d)"
+  mkdir "$GLOBDIR/d"
+  : >"$GLOBDIR/tsconfig.json"
+  : >"$GLOBDIR/d/tsconfig.json"
+  while IFS='|' read -r want target; do
+    for shape in file_path apply_patch; do
+      payload="$(jq -n --arg target "$target" --arg shape "$shape" '
+        if $shape == "apply_patch"
+        then {tool_name: $shape, tool_input: {command: "*** Begin Patch\n*** Add File: \($target)\n+x\n*** End Patch"}}
+        else {tool_input: {file_path: $target}} end')"
+      OUT="$(cd "$GLOBDIR" && printf '%s' "$payload" | bash "$HOOK" 2>&1)"
+      RC=$?
+      [ "$RC" -eq "$want" ] && ok "$shape '$target' is taken literally" || bad "$shape '$target' should exit $want (rc=$RC out=$OUT)"
+    done
+  done <<'CASES'
+0|*
+0|*/tsconfig.jso?
+0|*/x
+0|.env notes/x.ts
+2|my app/.env
+CASES
+  rm -rf "$GLOBDIR"
+
+  echo "$label (payload cwd)"
+  while IFS='|' read -r want cwd target; do
+    reason=""
+    [ "$want" -eq 0 ] || reason="is a protected"
+    for shape in file_path path notebook_path apply_patch Bash; do
+      run_hook "$HOOK" "$(jq -n --argjson cwd "$cwd" --arg target "$target" --arg shape "$shape" '
+        "*** Begin Patch\n*** Update File: \($target)\n@@\n-a\n+b\n*** End Patch" as $patch
+        | {cwd: $cwd}
+        + if $shape == "apply_patch" then {tool_name: $shape, tool_input: {command: $patch}}
+          elif $shape == "Bash" then {tool_name: $shape, tool_input: {command: "apply_patch <<EOF\n\($patch)\nEOF"}}
+          else {tool_input: {($shape): $target}} end')"
+      { [ "$RC" -eq "$want" ] && [[ "$OUT" == *"$reason"* ]]; } && ok "$shape $target in cwd $cwd exits $want" || bad "$shape $target in cwd $cwd should exit $want with '$reason' (rc=$RC out=$OUT)"
+    done
+  done <<'CASES'
+2|"/repo/.claude"|settings.json
+2|"/repo/.codex"|hooks.json
+2|"/repo/.git"|config
+2|"/repo/.claude/hooks"|../settings.json
+2|"/repo/src"|.env
+0|"/repo/src"|settings.json
+0|""|settings.json
+0|123|settings.json
+0|null|settings.json
+0|"/repo/.claude"|../src/ok.ts
+0|"/repo/.claude"|/repo/src/ok.ts
+0|"/repo/.git/hooks"|/repo/src/ok.ts
+CASES
+  run_hook "$HOOK" '{"tool_input":{"file_path":"settings.json"}}'
+  [ "$RC" -eq 0 ] && ok "allow settings.json without a cwd" || bad "absent cwd should allow (rc=$RC out=$OUT)"
+  for payload in '{"cwd":"/repo/.git/hooks","tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+                 '{"cwd":"/repo/.git/hooks","tool_input":{"file_path":""}}'; do
+    run_hook "$HOOK" "$payload"
+    [ "$RC" -eq 0 ] && ok "allow pathless $payload" || bad "$payload should allow (rc=$RC out=$OUT)"
+  done
+  run_hook "$HOOK" '{"cwd":"/repo/.claude/hooks","tool_input":{"file_path":"../settings.json"}}'
+  echo "$OUT" | grep -qF 'BLOCKED: ../settings.json is a protected' && ok "deny message keeps the original path" || bad "deny message should name the original path, out=$OUT"
+
+  NOJQ="$(mktemp -d)"
+  for tool in bash dirname cat tr; do ln -s "$(command -v "$tool")" "$NOJQ/$tool"; done
+  OUT="$(printf '%s' '{"tool_input":{"file_path":"/repo/src/ok.ts"}}' | PATH="$NOJQ" bash "$HOOK" 2>&1)"
+  RC=$?
+  { [ "$RC" -eq 2 ] && echo "$OUT" | grep -q 'BLOCKED:.*jq'; } && ok "missing jq fails closed" || bad "missing jq should block, rc=$RC out=$OUT"
+  OUT="$(printf '%s' '{}' | HOOK_PROFILE=minimal PATH="$NOJQ" bash "$HOOK" 2>&1)"
+  RC=$?
+  [ "$RC" -eq 0 ] && ok "missing jq is ignored when the profile skips the hook" || bad "minimal should skip before the jq check, rc=$RC out=$OUT"
+  rm -rf "$NOJQ"
+done
+
+echo "_normalize_path"
+source "$REPO_ROOT/scripts/lib/protected.sh"
+(shopt -u nocasematch; is_protected_path tsconfig.json; ! shopt -q nocasematch) && ok "nocasematch stays off" || bad "is_protected_path leaked nocasematch"
+(shopt -s nocasematch; is_protected_path tsconfig.json; shopt -q nocasematch) && ok "nocasematch stays on" || bad "is_protected_path cleared nocasematch"
+while IFS='|' read -r given want; do
+  got="$(_normalize_path "$given")"
+  [ "$got" = "$want" ] && ok "'$given' -> '$want'" || bad "'$given' should become '$want', got '$got'"
+done <<'CASES'
+|
+a|a
+a /.|a
+./a|a
+a//b/./c|a/b/c
+/a//b/|/a/b
+a/b/../c|a/c
+a/../../b|../b
+../../a|../../a
+/../a|/a
+a b/../c d|c d
+*/x|*/x
+CASES
+
 # ---------------------------------------------------------------------------
 # Fail-closed on a missing shared lib (ADR 0008 B): copy each hook + its
 # lib/profile.sh into an isolated temp dir WITHOUT scripts/lib/protected.sh,

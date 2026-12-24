@@ -65,6 +65,12 @@ run_hook protect-config.sh '{"tool_input":{"target_file":"/repo/.env"}}'
 is_deny && ok "tool_input.target_file fallback denied" || bad "tool_input.target_file .env should deny, out=$OUT"
 run_hook protect-config.sh '{"tool_input":{"file_path":"/repo/.env "}}'
 is_deny && ok "trailing-space .env still denied (normalization)" || bad "trailing-space .env should deny, out=$OUT"
+for p in "/repo/.claude//settings.json" "/repo/.claude/./settings.json" "/repo/.claude/hooks/../settings.json" "/repo/.CLAUDE/Settings.json"; do
+  run_hook protect-config.sh '{"tool_input":{"file_path":"'"$p"'"}}'
+  is_deny && ok "deny write $p (normalization)" || bad "write $p should deny, out=$OUT"
+done
+run_hook protect-config.sh '{"tool_input":{"file_path":"/repo/x/../.env.example"}}'
+{ [ "$RC" -eq 0 ] && ! is_deny; } && ok "allow write /repo/x/../.env.example" || bad "normalized .env.example should allow, rc=$RC out=$OUT"
 run_hook protect-config.sh 'not json'
 { [ "$RC" -eq 0 ] && ! is_deny; } && ok "malformed stdin fails open (allow)" || bad "malformed should allow, rc=$RC out=$OUT"
 { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "malformed stdin is quiet on stdout" || bad "malformed stdin should produce no stdout, rc=$RC out=$OUT"
@@ -82,6 +88,10 @@ for p in "/repo/.env" "/repo/.env.production" "/repo/.ENV" "/repo/.env.example.l
          "/home/u/.aws/credentials" ".aws/credentials" ".ssh/id_dsa"; do
   run_hook protect-read.sh '{"file_path":"'"$p"'"}'
   is_deny && ok "deny read $p" || bad "read $p should deny, rc=$RC out=$OUT"
+done
+for p in "/home/u/.aws//credentials" "/home/u/.aws/./credentials" "/home/u/.aws/x/../credentials"; do
+  run_hook protect-read.sh '{"file_path":"'"$p"'"}'
+  is_deny && ok "deny read $p (normalization)" || bad "read $p should deny, rc=$RC out=$OUT"
 done
 for p in "/repo/.env.example" "/repo/tsconfig.json" "/repo/apps/web/src/foo.ts" "/repo/README.md" "/repo/credentials"; do
   run_hook protect-read.sh '{"file_path":"'"$p"'"}'
@@ -112,6 +122,7 @@ deny|cat auth/key.p8
 deny|cat ~/.aws/credentials
 deny|cat .aws/credentials
 deny|cat .ssh/id_dsa
+deny|cat ~/.aws/x/../credentials
 allow|ls -la apps/web
 allow|cat .env.example
 allow|cat README.md
