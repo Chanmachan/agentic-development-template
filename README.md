@@ -93,7 +93,7 @@ claude   # Claude Code
 codex    # Codex
 ```
 
-Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json` and everything under `.codex/hooks/` before trusting. From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether per-hook confirmation (`/hooks`) is still required afterward is unclear — verify hooks actually fire after trusting.
+Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json` and everything under `.codex/hooks/` before trusting. From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether per-hook confirmation (`/hooks`) is still required afterward is unclear — verify hooks actually fire after trusting. After `.codex/hooks.json` changes, Codex may skip the hooks until you re-trust them in `/hooks` (not verified on a real machine).
 
 ---
 
@@ -233,6 +233,16 @@ HOOK_PROFILE=strict cursor-agent --model composer-2.5  # tighten Cursor (6 hooks
 ```
 
 `suggest-compact.mjs` reads **real token usage** recorded in the transcript (`message.usage`, sidechains excluded). Window size is `SUGGEST_COMPACT_WINDOW` (default `1000000`); the nudge threshold is `SUGGEST_COMPACT_THRESHOLD` (default = 70% of the window).
+
+### Hook paths and startup failures
+
+Claude Code hooks in `.claude/settings.json` invoke scripts via `$CLAUDE_PROJECT_DIR` (absolute). Codex hooks in `.codex/hooks.json` build paths with `git rev-parse --show-toplevel`. Either way, hooks keep working when the session `cd`s into a subdirectory. `stop-check` resolves the repo/worktree root the same way before running lint/typecheck/test.
+
+On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **git-guard** also stops the tool when the hook itself fails: any non-zero exit other than 2, a timeout, or a script that cannot start. How older Claude Code versions treat unknown keys is unverified. **Recovery:** if a guard hook is missing or broken, fix the hook file from a normal terminal (or restore from git); broken **git-guard** can block all Bash tools, and broken **protect-config** can block Write/Edit.
+
+`$CLAUDE_PROJECT_DIR` points at where the session started, not necessarily the active worktree — editing hooks on a worktree branch does not change which copy runs until you start a new session from that worktree.
+
+See ADR 0009 for what was measured and what remains unverified.
 
 ---
 

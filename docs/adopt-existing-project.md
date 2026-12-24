@@ -46,6 +46,7 @@
 - **`CLAUDE.local.md` と `AGENTS.md`**: `CLAUDE.md` が無く `AGENTS.md` だけのリポジトリで `CLAUDE.local.md` を足すと、`AGENTS.md` が読まれなくなる。その場合は `CLAUDE.local.md` の先頭で `@AGENTS.md` を import する。
 - **`settings.local.json` の ignore**: Claude Code が初めて書き込むときは、利用者の global な git excludes に追加される。手で作った場合は自分で ignore する。
 - **worktree の `${CLAUDE_PROJECT_DIR}`** は、worktree ではなくセッションを始めた分岐元を指す。hook のスクリプトを `${CLAUDE_PROJECT_DIR}` 相対で参照すると、worktree のブランチで hook を書き換えても、動くのは分岐元のスクリプトのまま。
+- **テンプレートの Claude hook 配線**: `worktree-setup` 2 本は `${CLAUDE_PROJECT_DIR:-.}`、その他 5 本は `$CLAUDE_PROJECT_DIR` の絶対パス起動。`protect-config` / `git-guard` には `onFailure: "block"`。Codex 側 5 本は `git rev-parse --show-toplevel` からの絶対パス（`onFailure` なし）。
 - **機密**: クライアント案件の名前・パス・接続情報を、テンプレートや `~/.claude/` の全プロジェクト共通の設定に持ち出さない。
 
 ## 派生先の改善をテンプレートへ戻す
