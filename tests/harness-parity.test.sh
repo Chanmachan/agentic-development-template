@@ -78,6 +78,24 @@ else
   ok ".codex/rules/ absent (expected)"
 fi
 
+TASKS_RULE="$REPO_ROOT/.claude/rules/tasks.md"
+if [ -f "$TASKS_RULE" ]; then
+  first_line="$(head -n 1 "$TASKS_RULE")"
+  if [ "$first_line" = "---" ]; then
+    bad ".claude/rules/tasks.md must not start with YAML frontmatter (first line is ---)"
+  else
+    ok ".claude/rules/tasks.md has no YAML frontmatter"
+  fi
+  line_count="$(wc -l <"$TASKS_RULE" | tr -d ' ')"
+  if [ "$line_count" -le 40 ]; then
+    ok ".claude/rules/tasks.md is at most 40 lines ($line_count)"
+  else
+    bad ".claude/rules/tasks.md exceeds 40 lines ($line_count)"
+  fi
+else
+  bad ".claude/rules/tasks.md is missing"
+fi
+
 echo
 echo "----------------------------------------"
 echo "PASS=$PASS  FAIL=$FAIL"

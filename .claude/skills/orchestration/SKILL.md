@@ -15,6 +15,10 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 - 区切り (スライス) ごとに clear する: レーンが報告 → PM が処理 → ユーザが clear。brief と引き継ぎは clear 後でも読めるよう、それだけで分かる形に書く。
 - PM の集中モード (1 件だけユーザとやりとりし、他は預かる) は `/focus`。
 
+## 完遂の判定
+
+子が `done` でも終わったのはその slice だけ。子の status → 親の status の順に見て、親が未完なら親の todo から次の slice を選ぶ。`bash scripts/sync-tasks.sh lint` は `parent` の実在と自己参照を検査する。
+
 ## 共有資源の台帳
 
 `tasks/reference/lanes.json` (git 管理外)。**PM だけが書く。**
