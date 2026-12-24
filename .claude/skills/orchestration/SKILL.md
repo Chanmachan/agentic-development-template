@@ -17,6 +17,8 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 
 ## 完遂の判定
 
+自律ループ (`/loop` 等) は停止判断を次の順で行う。
+
 子が `done` でも終わったのはその slice だけ。子の status → 親の status の順に見て、親が未完なら親の todo から次の slice を選ぶ。`bash scripts/sync-tasks.sh lint` は `parent` の実在と自己参照を検査する。
 
 ## 共有資源の台帳

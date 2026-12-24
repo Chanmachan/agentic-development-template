@@ -8,6 +8,8 @@
 # Fix: copy the file you intended to change over its pair (or vice versa) so
 # both harnesses stay in sync, then re-run this test.
 #
+# Also enforces .claude/rules/tasks.md shape: no YAML frontmatter, at most 40 lines, required headings.
+#
 # Run: bash tests/harness-parity.test.sh
 set -uo pipefail
 
@@ -79,10 +81,11 @@ else
 fi
 
 TASKS_RULE="$REPO_ROOT/.claude/rules/tasks.md"
+TASKS_RULE_HINT="Keep the body short (always loaded); move detail to README or a skill. See ADR 0009 (a)."
 if [ -f "$TASKS_RULE" ]; then
   first_line="$(head -n 1 "$TASKS_RULE")"
   if [ "$first_line" = "---" ]; then
-    bad ".claude/rules/tasks.md must not start with YAML frontmatter (first line is ---)"
+    bad ".claude/rules/tasks.md must not start with YAML frontmatter (first line is ---). $TASKS_RULE_HINT"
   else
     ok ".claude/rules/tasks.md has no YAML frontmatter"
   fi
@@ -90,10 +93,20 @@ if [ -f "$TASKS_RULE" ]; then
   if [ "$line_count" -le 40 ]; then
     ok ".claude/rules/tasks.md is at most 40 lines ($line_count)"
   else
-    bad ".claude/rules/tasks.md exceeds 40 lines ($line_count)"
+    bad ".claude/rules/tasks.md exceeds 40 lines ($line_count). $TASKS_RULE_HINT"
+  fi
+  tasks_headings_ok=1
+  for heading in "## Layout" "## Registry" "## Lifecycle"; do
+    if ! grep -Fxq "$heading" "$TASKS_RULE"; then
+      bad ".claude/rules/tasks.md is missing required heading (full line): $heading"
+      tasks_headings_ok=0
+    fi
+  done
+  if [ "$tasks_headings_ok" -eq 1 ]; then
+    ok ".claude/rules/tasks.md has required headings ## Layout, ## Registry, ## Lifecycle"
   fi
 else
-  bad ".claude/rules/tasks.md is missing"
+  bad ".claude/rules/tasks.md is missing. Derived projects that store this rule elsewhere may remove this check from harness-parity.test.sh."
 fi
 
 echo

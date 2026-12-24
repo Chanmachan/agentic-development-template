@@ -22,7 +22,7 @@ Since ADR 0002/0003 established the Rules/Skills/Subagents/Hooks layering and th
 
 ## Decision
 
-### (a) Paths-scope `.claude/rules/tasks.md`; `git.md` stays unscoped
+### (a) Paths-scope `.claude/rules/tasks.md` (superseded by the 2026-12-24 addendum below); `git.md` stays unscoped
 
 Added `paths: ["tasks/**", "scripts/sync-tasks.sh"]` frontmatter to `.claude/rules/tasks.md`. The
 task-tracking schema/lifecycle is only relevant when Claude is actually touching `tasks/*` or
@@ -39,7 +39,7 @@ block as inert, which is a safe failure mode either way.
 **Reason (measured, Claude Code 2.1.357, `InstructionsLoaded` hook):** in a worktree whose `tasks/` is a
 symlink to the main checkout, reading or running Bash against paths under `tasks/` did **not** load the rule,
 while reading `scripts/sync-tasks.sh` did; on a main checkout, both loaded the rule. **Tradeoff:** every
-session now pays ~34 lines of body, so the file was shortened (under 40 lines). **Relocated content:**
+session now pays ~34 lines of body, so the file was shortened (at most 40 lines). **Relocated content:**
 worktree setup detail → README "Worktree setup"; completion judgement ("完遂の判定") → `orchestration` skill.
 
 ### (b) Worktree auto-sync via `SessionStart`/`SubagentStart`, **not** `WorktreeCreate` — declined as unsafe

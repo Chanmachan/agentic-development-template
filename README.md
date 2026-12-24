@@ -330,7 +330,7 @@ See ADR 0004 for the design rationale.
 
 `tasks/` is **git-ignored local working state** (like `tmp/` and `log/`), not shipped to teammates — share via the PR body. The convention itself lives in committed docs, so it travels with every clone:
 
-- `.claude/rules/tasks.md` — canonical schema and lifecycle (Codex: see `AGENTS.md` → `.claude/rules/`). Always loaded in Claude Code sessions (no `paths` frontmatter); see ADR 0009 addendum (2026-12-24).
+- `.claude/rules/tasks.md` — canonical schema and lifecycle (Codex: see `AGENTS.md` → `.claude/rules/`). Always loaded in Claude Code sessions (no `paths` frontmatter); see the 2026-12-24 addendum in ADR 0009 (a).
 - Each task gets its own `tasks/<id>-todo.md` plan file; `tasks/tasks.jsonl` is the status registry (one line per task, upserted by `id`). There is no privileged single `todo.md`.
 
 Update a registry line safely (locked, atomic write) with the helper:
@@ -338,7 +338,9 @@ Update a registry line safely (locked, atomic write) with the helper:
 ```bash
 bash scripts/sync-tasks.sh list                          # show all tasks
 bash scripts/sync-tasks.sh get <id>                      # show one task
+bash scripts/sync-tasks.sh inflight                      # tasks with status≠done
 bash scripts/sync-tasks.sh upsert <id> status=in_progress branch=feature/x pr=12
+bash scripts/sync-tasks.sh lint                          # validate registry schema
 ```
 
 ### Worktree setup
