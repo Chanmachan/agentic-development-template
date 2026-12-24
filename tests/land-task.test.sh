@@ -134,6 +134,40 @@ check_file() {
     ok "$rel: status=done upsert has no todo=null"
   fi
 
+  local proc
+  proc="$(extract_procedure_block "$path")"
+
+  if echo "$proc" | grep -q '`MERGED`:'; then
+    ok "$rel: 手順 has MERGED resume line"
+  else
+    bad "$rel: 手順 missing MERGED resume line"
+  fi
+
+  if echo "$proc" | grep -q '承認依頼に書かれた sha と同じ'; then
+    ok "$rel: 手順 mentions approval-request sha match"
+  else
+    bad "$rel: 手順 missing 承認依頼に書かれた sha と同じ"
+  fi
+
+  if echo "$proc" | grep -q 'git push origin --delete <headRefName>'; then
+    ok "$rel: 手順 has git push origin --delete <headRefName>"
+  else
+    bad "$rel: 手順 missing git push origin --delete <headRefName>"
+  fi
+
+  local ls_remote_line head_delete_line
+  ls_remote_line="$(line_no_in_procedure "$path" 'git ls-remote origin refs/heads/<headRefName>')"
+  head_delete_line="$(line_no_in_procedure "$path" 'git push origin --delete <headRefName>')"
+  if [ -n "$ls_remote_line" ] && [ -n "$head_delete_line" ]; then
+    if [ "$ls_remote_line" -le "$head_delete_line" ]; then
+      ok "$rel: git ls-remote before or same line as delete headRefName ($ls_remote_line<=$head_delete_line)"
+    else
+      bad "$rel: git ls-remote must be before or on same line as delete headRefName ($ls_remote_line>$head_delete_line)"
+    fi
+  else
+    bad "$rel: could not find ls-remote or delete headRefName in 手順 (ls-remote=$ls_remote_line delete=$head_delete_line)"
+  fi
+
   local name
   for name in "${MEMORY_NAMES[@]}"; do
     if grep -qF "$name" "$path"; then

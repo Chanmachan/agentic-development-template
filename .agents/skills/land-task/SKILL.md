@@ -35,7 +35,7 @@ description: Use after the user approves merge, to perform the mechanical landin
    - 手順 2 で `state` が `MERGED` だった場合は merge 行を飛ばす。それ以外は `gh pr merge <pr> --squash --match-head-commit <full sha>` を実行する。
    - `--delete-branch` は付けない(local 後始末が worktree に及ぶ恐れがある)。
    - `gh pr view <pr> --json state,mergedAt,mergeCommit` で `state=MERGED` を確かめる。確かめるまで先へ進まない。
-   - 確かめた後に remote の枝だけを消す: `git push origin --delete <headRefName>`。台帳の `branch` ではなく PR の `headRefName` を使う。自動で枝を消す設定の repo では既に無いというエラーが普通なので無視してよい。
+   - 確かめた後に remote の枝だけを消す。台帳の `branch` ではなく PR の `headRefName` を使う。消す前に `git ls-remote origin refs/heads/<headRefName>` の sha を見る。PR の `headRefOid` と同じなら `git push origin --delete <headRefName>`。空なら削除済みとして進む。違えば (merge 後に同名の枝で作業が始まっている) 消さずに残して報告する。
 
 4. **記録を done/ へ写す**（self-contained に）
    - `tasks/done/<task-id>.md` が既に在れば上書きせず開き、足りない分だけ足す。
