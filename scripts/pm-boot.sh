@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYNC_TASKS="$SCRIPT_DIR/sync-tasks.sh"
@@ -12,7 +13,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 
 printf 'pm-boot: %s\n\n' "$ROOT"
 
-JQ_DEFS='def sanitize: if type == "string" then gsub("[[:cntrl:]\u2028\u2029]+"; " ") else . end; def ident: if type == "string" and length > 0 then sanitize else "-" end; def num: if type == "number" then tostring elif type == "string" and length > 0 then sanitize else "-" end; def free_text: if type != "string" or length == 0 then "-" else (sanitize | if length > 200 then .[0:200] + "..." else . end) end;'
+JQ_DEFS='def sanitize: if type == "string" then gsub("[[:cntrl:]\u2028\u2029\u202a-\u202e\u2066-\u2069]+"; " ") else . end; def ident: if type == "string" and length > 0 then sanitize else "-" end; def num: if type == "number" then tostring elif type == "string" and length > 0 then sanitize else "-" end; def free_text: if type != "string" or length == 0 then "-" else (sanitize | if length > 200 then .[0:200] + "..." else . end) end;'
 
 JQ_FOCUS="${JQ_DEFS}"'
 "on: " + (.topic | free_text) + " (since " + (.since | ident) + ")",
@@ -82,16 +83,52 @@ jq_available() {
   command -v jq >/dev/null 2>&1
 }
 
+rel_cannot_be_reached() {
+  local rel="$1"
+  local cur="$ROOT"
+  local rest="$rel"
+  while [ -n "$rest" ]; do
+    local part="${rest%%/*}"
+    if [ "$rest" = "$part" ]; then
+      rest=""
+    else
+      rest="${rest#*/}"
+    fi
+    cur="$cur/$part"
+    if [ -L "$cur" ] && [ ! -e "$cur" ]; then
+      return 0
+    fi
+    if [ -e "$cur" ]; then
+      if [ -d "$cur" ] && [ -n "$rest" ] && [ ! -x "$cur" ]; then
+        return 0
+      fi
+    else
+      return 1
+    fi
+  done
+  return 1
+}
+
+path_absent_message() {
+  local rel="$1"
+  local missing_extra="${2:-}"
+  if rel_cannot_be_reached "$rel"; then
+    printf 'unreadable: %s cannot be reached\n' "$rel"
+    return 0
+  fi
+  if [ -n "$missing_extra" ]; then
+    printf 'missing: %s (%s)\n' "$rel" "$missing_extra"
+  else
+    printf 'missing: %s\n' "$rel"
+  fi
+}
+
 json_file_status() {
   local rel="$1"
   local missing_extra="${2:-}"
   local path="$ROOT/$rel"
   if [ ! -e "$path" ]; then
-    if [ -n "$missing_extra" ]; then
-      printf 'missing: %s (%s)\n' "$rel" "$missing_extra"
-    else
-      printf 'missing: %s\n' "$rel"
-    fi
+    path_absent_message "$rel" "$missing_extra"
     return 1
   fi
   if [ ! -f "$path" ] || [ ! -r "$path" ]; then
@@ -167,7 +204,8 @@ print_inflight() {
   printf '%s\n' '## in-flight'
   local path="$ROOT/$rel"
   if [ ! -e "$path" ]; then
-    printf 'missing: %s (in a new worktree, run: bash scripts/sync-local-docs.sh)\n\n' "$rel"
+    path_absent_message "$rel" 'in a new worktree, run: bash scripts/sync-local-docs.sh'
+    printf '\n'
     return 0
   fi
   if [ ! -f "$path" ] || [ ! -r "$path" ]; then
@@ -176,6 +214,13 @@ print_inflight() {
   fi
   if ! jq_available; then
     printf 'unreadable: jq not found\n\n'
+    return 0
+  fi
+  local registry_dir registry_path
+  registry_dir="$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+  registry_path="$registry_dir/tasks/tasks.jsonl"
+  if ! [ "$path" -ef "$registry_path" ]; then
+    printf 'unreadable: tasks/tasks.jsonl is not the registry that sync-tasks.sh reads\n\n'
     return 0
   fi
   local inflight_rc inflight_out
@@ -271,7 +316,7 @@ print_live_sessions() {
 print_focus
 print_lanes
 print_inflight
-print_prs
 print_live_sessions
+print_prs
 
 exit 0

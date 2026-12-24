@@ -355,7 +355,7 @@ bash scripts/sync-tasks.sh upsert <id> status=in_progress branch=feature/x pr=12
 bash scripts/sync-tasks.sh lint                          # validate registry schema
 ```
 
-At the start of a PM orchestration session, run `bash scripts/pm-boot.sh` for a read-only snapshot in five sections: focus mode, lane registry, in-flight tasks, open PRs, and live session context usage. It always exits 0 and distinguishes missing files, zero rows, and unreadable sections. It uses `jq`, `python3` (via `sync-tasks.sh`), `gh`, and `node` (`ctx-now.mjs`); if a tool is missing, only the sections that need it are marked unreadable. Shapes for `tasks/reference/lanes.json` and `tasks/reference/focus/focus.json` match the orchestration skill and `/focus`.
+At the start of a PM orchestration session, run `bash scripts/pm-boot.sh` for a read-only snapshot in five sections: focus mode, lane registry, in-flight tasks, live session context usage, and open PRs. It always exits 0 and distinguishes missing files, zero rows, and unreadable sections. It needs `git`, and uses `jq`, `python3` (via `sync-tasks.sh`), `gh`, and `node` (`ctx-now.mjs`); if one of those is missing, only the sections that need it are marked unreadable. Shapes for `tasks/reference/lanes.json` and `tasks/reference/focus/focus.json` match the orchestration skill and `/focus`.
 
 ```bash
 bash scripts/pm-boot.sh
