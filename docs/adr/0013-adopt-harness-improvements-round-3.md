@@ -20,8 +20,8 @@ ADR 0011 (2026-10-19) の後も、派生先の実プロジェクト 2 件でハ�
 取り込んだもの:
 
 - **hook の起動パスとガードの失敗時の動き**: Claude / Codex の配線を絶対パスにし、Claude の `protect-config` と `git-guard` に `onFailure: "block"` を付けた。`stop-check` は cwd の属する repo / worktree の最上位で判定する。詳細は ADR 0005 / 0009 の追記
-- **`suggest-compact` の 2 段化**: 既定を 20 万 / 28 万トークンにし、`usage.iterations` があれば最後の message だけを数える。詳細は ADR 0003
-- **`sync-local-docs.sh`**: 同期先の git index に無いファイルだけを 1 件ずつ写す。安全に判定できない項目は写さずに知らせ、写せなかった物があれば残りを続けてから非 0 で終える
+- **`suggest-compact` の閾値と数え方**: 2 段の既定を 70 万 / 85 万から 20 万 / 28 万トークンに下げ、`usage.iterations` があれば最後の message だけを数える。詳細は ADR 0003
+- **`sync-local-docs.sh`**: 同期先の git index に無いファイルだけを 1 件ずつ写す。大文字小文字だけが違う綴り・`..`・submodule の下は写さずに知らせる。コピーの失敗は残りを続けてから非 0 で終え、git index を読めないときはその場で止まる
 - **`tasks.md` の常時ロード**: 本文を細くして `paths` を外した。詳細は ADR 0009 の追記
 - **`/land-task` の安全化**: 承認された head の sha だけを merge し、記録を写して開き直してから元を消す。途中で止まってもやり直せる
 - **計画の 3 分割**: 計画 (`-todo.md`、承認する人向け) / 記録 (`-notes.md`、再開する人向け) / 指示書 (`-brief-<n>.md`、worker 向け)。1 つのファイルに全部を書くと、承認する人が読む量も、再開のたびに読み込む量も増え続ける
@@ -48,20 +48,21 @@ ADR 0011 (2026-10-19) の後も、派生先の実プロジェクト 2 件でハ�
 
 ### Positive
 
-- サブフォルダで作業していても、Claude のガードと Stop の検査が効く。ガードの起動や実行に失敗したときも、素通りせず止まる (Claude Code v2.1.295 以降。`jq` が無い環境では今も素通りする)
+- サブフォルダで作業していても、Claude のガードと Stop の検査が効く。ガードの起動や実行に失敗したときも、素通りせず止まる (Claude Code v2.1.295 以降。`jq` が無い環境では今も素通りする)。manifest が最上位に無い repo では、Stop の検査は何も調べずに通る
 - 常に載る文書とタスクごとに読む文書の役割が分かれ、再開のときに読む量を絞れる
-- 着地の手順が、承認されていない commit の merge と、git 管理外の記録の消失を防ぐ
+- 着地の手順は、承認されていない commit の merge と、git 管理外の記録の消失を防ぐ手順になった
 
 ### Negative / Tradeoffs
 
 - `onFailure: "block"` により、ガードの内部エラーでも対象のツールが止まる。復旧の手順は README に書いた。このキーを知らない古い Claude Code での動きは未確認
+- ADR 0011 が Out of scope に残した「`git-guard` の fail-open 契約の徹底」は採らず、Claude では内部エラーを止める側にした。`onFailure` を付けていない Codex の配線では、この点は変わらない
 - `ctx-now.mjs` は Claude Code の文書化されていない内部ファイルに依存する。形が変われば「読めない」と出る。段の計算は `suggest-compact.mjs` の写しで、ずれはテストで検出する
-- `SUGGEST_COMPACT_THRESHOLD` だけを設定している利用者は、2 段目の位置が変わる
-- タスクごとのファイルが増える。3 分割のひな形と着地の手順は、まだ実際のタスクで通していない
+- 環境変数を設定していない利用者は、`suggest-compact` の通知が早まる (`SUGGEST_COMPACT_WINDOW=1000000` で元の 70 万 / 85 万に戻る)。`SUGGEST_COMPACT_THRESHOLD` だけを設定している利用者は、2 段目の位置が変わる
+- タスクごとのファイルが増える。3 分割のひな形と、分けた記録を着地させる手順は、まだ実際のタスクで通していない
 
 ### Out of scope (handle in a future ADR)
 
-- Codex の `protect-config` が `apply_patch` の編集を止められない件。Codex の新しい配線は、サブフォルダから command を実行するテストまでで、実機では未確認
+- Codex の `protect-config` が `apply_patch` の編集を止められない件 (パスが `file_path` に入らず、hook が読めない)。Codex の新しい配線は、サブフォルダから command を実行するテストまでで、実機では未確認
 - 逆流の自動化。今回も手動の突き合わせと仕分けだった
 
 ## References
@@ -71,4 +72,4 @@ ADR 0011 (2026-10-19) の後も、派生先の実プロジェクト 2 件でハ�
 - ADR 0007: CI backstop
 - ADR 0009: Claude Code の機能の採用 (`tasks.md` の常時ロードと hook の起動パスの追記)
 - ADR 0010 / ADR 0011: 1 回目と 2 回目の逆流
-- `docs/adopt-existing-project.md` / `scripts/ctx-now.mjs` / `scripts/pm-boot.sh`
+- `README.md` (hook の起動と復旧、Worktree setup) / `.claude/commands/land-task.md` / `docs/adopt-existing-project.md` / `scripts/ctx-now.mjs` / `scripts/pm-boot.sh`
