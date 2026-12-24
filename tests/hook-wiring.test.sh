@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+unset ALLOW_MAIN_COMMIT
+unset CLAUDE_PROJECT_DIR
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLAUDE_SETTINGS="$REPO_ROOT/.claude/settings.json"
 CODEX_HOOKS="$REPO_ROOT/.codex/hooks.json"
-NODE="${NODE:-node}"
 
 PASS=0
 FAIL=0
@@ -31,6 +33,24 @@ CODEX_EXPECT=(
 
 WORKTREE_EXPECT='bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
 
+CLAUDE_WIRING_EXPECT=(
+  'SessionStart|startup|bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
+  'SubagentStart||bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
+  'PreToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
+  'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
+  'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
+  'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
+  'Stop||bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
+)
+
+CODEX_WIRING_EXPECT=(
+  'PreToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
+  'PreToolUse|*|node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
+  'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
+  'PostToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
+  'Stop||bash "$(git rev-parse --show-toplevel)/.codex/hooks/stop-check.sh"'
+)
+
 usage_line() {
   printf '{"type":"assistant","message":{"usage":{"input_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s}}}\n' \
     "$1" "$2" "$3"
@@ -52,6 +72,38 @@ collect_codex_commands() {
   ' "$CODEX_HOOKS"
 }
 
+collect_claude_wiring() {
+  jq -r '
+    .hooks | to_entries[] | .key as $event | .value[] |
+    ((.matcher // "") | tostring) as $matcher |
+    .hooks[] | "\($event)|\($matcher)|\(.command)"
+  ' "$CLAUDE_SETTINGS"
+}
+
+collect_codex_wiring() {
+  jq -r '
+    .hooks | to_entries[] | .key as $event | .value[] |
+    ((.matcher // "") | tostring) as $matcher |
+    .hooks[] | "\($event)|\($matcher)|\(.command)"
+  ' "$CODEX_HOOKS"
+}
+
+compare_wiring_lines() { # $1=label $2=collector fn $3..=expected lines
+  local label="$1" collector="$2"
+  shift 2
+  local -a expect=("$@")
+  local got=() line i
+  while IFS= read -r line; do got+=("$line"); done < <("$collector")
+  if [ "${#got[@]}" -ne "${#expect[@]}" ]; then
+    bad "$label wiring line count want ${#expect[@]} got ${#got[@]}"
+    return
+  fi
+  for i in "${!expect[@]}"; do
+    [ "${got[$i]}" = "${expect[$i]}" ] && ok "$label wiring line $((i + 1))" \
+      || bad "$label wiring line $((i + 1)) want=${expect[$i]} got=${got[$i]:-}"
+  done
+}
+
 echo "wiring shape"
 relative_claude=0
 while IFS= read -r cmd; do
@@ -68,6 +120,9 @@ while IFS= read -r cmd; do
   esac
 done < <(collect_codex_commands)
 [ "$relative_codex" -eq 0 ] && ok "Codex hooks have no bash/node relative wiring"
+
+compare_wiring_lines "Claude" collect_claude_wiring "${CLAUDE_WIRING_EXPECT[@]}"
+compare_wiring_lines "Codex" collect_codex_wiring "${CODEX_WIRING_EXPECT[@]}"
 
 claude_cmds=()
 while IFS= read -r line; do claude_cmds+=("$line"); done < <(collect_claude_commands)
