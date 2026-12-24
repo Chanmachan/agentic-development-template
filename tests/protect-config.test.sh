@@ -130,8 +130,22 @@ for HOOK in "${HOOKS[@]}"; do
       name="${fixture#"$REPO_ROOT"/tests/fixtures/}"
       run_hook "$HOOK" "$(cat "$fixture")"
       want=0
-      [ "$expected" = deny ] && want=2
-      [ "$RC" -eq "$want" ] && ok "$name" || bad "$name should exit $want (rc=$RC out=$OUT)"
+      reason=""
+      if [ "$expected" = deny ]; then
+        want=2
+        case "${name##*/}" in
+          deny-no-paths.json | deny-blank-path.json) reason="could not find" ;;
+          deny-control-*) reason="control character" ;;
+          *) reason="is a protected" ;;
+        esac
+      fi
+      { [ "$RC" -eq "$want" ] && [[ "$OUT" == *"$reason"* ]]; } \
+        && ok "$name" || bad "$name should exit $want with '$reason' (rc=$RC out=$OUT)"
+      case "$name" in
+        */deny-control-*)
+          [ "$(printf '%s' "$OUT" | tr -d '[:cntrl:]')" = "$OUT" ] && ok "$name output has no control character" || bad "$name echoes a control character"
+          ;;
+      esac
     done
     [ "$count" -gt 0 ] && ok "$expected fixtures found ($count)" || bad "no $expected fixtures found"
   done
@@ -147,6 +161,8 @@ for HOOK in "${HOOKS[@]}"; do
   done
 
   for key in file_path path notebook_path; do
+    run_hook "$HOOK" '{"tool_input":{"'"$key"'":"/repo/src/o\tk.ts"}}'
+    [ "$RC" -eq 0 ] && ok "allow a tab in $key" || bad "a tab in $key should allow (rc=$RC out=$OUT)"
     run_hook "$HOOK" '{"tool_input":{"file_path":"/repo/a.ts","path":"/repo/b.ts","notebook_path":"/repo/c.ipynb","'"$key"'":"/repo/.env"}}'
     [ "$RC" -eq 2 ] && ok "deny when only $key is protected" || bad "$key should be checked (rc=$RC out=$OUT)"
   done
@@ -155,7 +171,7 @@ for HOOK in "${HOOKS[@]}"; do
   for p in "/repo/.claude//settings.json" "/repo/.claude/./settings.json" \
            "/repo/.claude/hooks/../settings.json" ".claude/hooks/../settings.json" \
            "./.claude///hooks/./../settings.json" ".codex/a/b/../../hooks.json" \
-           "/repo/.env/." "/repo/.env/x/.." "../.claude/x/../settings.json" \
+           "/repo/.env/." "/repo/.env /." "/repo/.env/x/.." "../.claude/x/../settings.json" \
            "/../.claude/x/../settings.json" "/repo/.env/ "; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 2 ] && ok "deny $p" || bad "$p should deny (rc=$RC out=$OUT)"
@@ -171,7 +187,7 @@ for HOOK in "${HOOKS[@]}"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 2 ] && ok "deny $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
-  for p in "/repo/.vscode/Settings.json" "/repo/TSCONFIG.json.example"; do
+  for p in "/repo/.vscode/Settings.json" "/repo/TSCONFIG.json.example" "/repo/TSCONFIG.JSON.EXAMPLE"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
   done
@@ -205,6 +221,8 @@ CASES
 
   echo "$label (payload cwd)"
   while IFS='|' read -r want cwd target; do
+    reason=""
+    [ "$want" -eq 0 ] || reason="is a protected"
     for shape in file_path path notebook_path apply_patch Bash; do
       run_hook "$HOOK" "$(jq -n --argjson cwd "$cwd" --arg target "$target" --arg shape "$shape" '
         "*** Begin Patch\n*** Update File: \($target)\n@@\n-a\n+b\n*** End Patch" as $patch
@@ -212,7 +230,7 @@ CASES
         + if $shape == "apply_patch" then {tool_name: $shape, tool_input: {command: $patch}}
           elif $shape == "Bash" then {tool_name: $shape, tool_input: {command: "apply_patch <<EOF\n\($patch)\nEOF"}}
           else {tool_input: {($shape): $target}} end')"
-      [ "$RC" -eq "$want" ] && ok "$shape $target in cwd $cwd exits $want" || bad "$shape $target in cwd $cwd should exit $want (rc=$RC out=$OUT)"
+      { [ "$RC" -eq "$want" ] && [[ "$OUT" == *"$reason"* ]]; } && ok "$shape $target in cwd $cwd exits $want" || bad "$shape $target in cwd $cwd should exit $want with '$reason' (rc=$RC out=$OUT)"
     done
   done <<'CASES'
 2|"/repo/.claude"|settings.json
@@ -259,6 +277,7 @@ while IFS='|' read -r given want; do
 done <<'CASES'
 |
 a|a
+a /.|a
 ./a|a
 a//b/./c|a/b/c
 /a//b/|/a/b

@@ -267,7 +267,7 @@ On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **g
 
 **Known limits:**
 
-- Without `jq`, protect-config and git-guard let everything through (exit 0), even with `onFailure: "block"`, and `stop-check` cannot report failures (exit 127, no block decision).
+- Without `jq`, protect-config (Claude / Codex) blocks every edit (exit 2; to recover, install `jq` from a normal terminal), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
 - Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). What Codex does with the tool call then is unverified.
 - `stop-check` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, it passes silently; add a root `Makefile` with a `test:` target.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.

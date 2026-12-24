@@ -75,9 +75,9 @@ PROTECTED_PATTERNS=(
   ".claude/settings.json"
 )
 
-# Normalize a path so trivial variants can't dodge exact-match checks:
-# strip trailing slashes (".env/") and trailing whitespace (".env "), then
-# lexically fold repeated slashes, "." and ".." segments.
+# Normalize a path so trivial variants can't dodge the basename and pattern
+# checks: strip trailing slashes (".env/") and trailing whitespace (".env "),
+# then lexically fold repeated slashes, "." and ".." segments.
 _normalize_path() { # $1=path -> echoes normalized
   local rest root="" out="" seg
   rest="$(_strip_path_tail "$1")"
@@ -156,7 +156,7 @@ is_secret_path() { # $1=path
 
 # True (0) if editing this path must be refused (config integrity OR secret).
 is_protected_path() { # $1=path
-  local fp base base_lc pattern nocase=off matched=1
+  local fp base base_lc pattern nocase=off rc=1
   fp="$(_normalize_path "$1")"
   [ -z "$fp" ] && return 1
   base="${fp##*/}"
@@ -168,7 +168,7 @@ is_protected_path() { # $1=path
   _is_env_secret "$base_lc" && return 0
 
   # Generic safe-to-share template suffixes for non-env config.
-  case "$base" in
+  case "$base_lc" in
     *.example | *.sample | *.template) return 1 ;;
   esac
 
@@ -176,9 +176,9 @@ is_protected_path() { # $1=path
   shopt -s nocasematch
   for pattern in "${PROTECTED_PATTERNS[@]}"; do
     case "$fp" in
-      *"$pattern"*) matched=0; break ;;
+      *"$pattern"*) rc=0; break ;;
     esac
   done
   [ "$nocase" = on ] || shopt -u nocasematch
-  return "$matched"
+  return "$rc"
 }

@@ -533,6 +533,8 @@ PL_REPO="$(cd -P "$PL_REPO" && pwd -P)"
 for f in a.ts b.ts "sp ace.ts" -dash.ts sub/a.ts sub/only.ts; do echo 'const x=1' >"$PL_REPO/$f"; done
 echo 'const y=2' >"$PL_OUT/escape.ts"
 ln -s "$PL_OUT/escape.ts" "$PL_REPO/link.ts"
+ln -s missing/x.ts "$PL_REPO/dead.ts"
+ln -s loop.ts "$PL_REPO/loop.ts"
 cat >"$PL_BIN/biome" <<'SH'
 #!/usr/bin/env bash
 cat >/dev/null
@@ -571,6 +573,8 @@ for HOOK in .claude/hooks/post-lint.sh .codex/hooks/post-lint.sh; do
   expect_linted "path is linted" "a.ts,"
   run_pl "$HOOK" '{"tool_name":"Bash","tool_input":{"command":"pwd"}}'
   expect_linted "plain shell lints nothing" ""
+  run_pl "$HOOK" '{"tool_name":"apply_patch","tool_input":{}}'
+  expect_linted "apply_patch without a command lints nothing" ""
 
   run_pl "$HOOK" "$(patch_json "$PL_REPO" $'*** Add File: a.ts\n+x\n*** Update File: b.ts\n@@\n-x\n+y')"
   expect_linted "added and updated files are linted" "a.ts,b.ts,"
@@ -608,7 +612,7 @@ for HOOK in .claude/hooks/post-lint.sh .codex/hooks/post-lint.sh; do
   run_pl "$HOOK" "$(patch_json x $'*** Update File: only.ts\n@@\n-x\n+y' | jq 'del(.cwd)')" "$PL_REPO/sub"
   expect_linted "absent cwd falls back to the process cwd" "sub/only.ts,"
 
-  run_pl "$HOOK" "$(patch_json "$PL_REPO" "*** Update File: $PL_OUT/escape.ts"$'\n@@\n-x\n+y\n*** Update File: link.ts\n@@\n-x\n+y\n*** Update File: missing/x.ts\n@@\n-x\n+y\n*** Update File: notes.md\n@@\n-x\n+y\n*** Update File: a.ts\n@@\n-x\n+y')"
+  run_pl "$HOOK" "$(patch_json "$PL_REPO" "*** Update File: $PL_OUT/escape.ts"$'\n@@\n-x\n+y\n*** Update File: link.ts\n@@\n-x\n+y\n*** Update File: missing/x.ts\n@@\n-x\n+y\n*** Update File: dead.ts\n@@\n-x\n+y\n*** Update File: loop.ts\n@@\n-x\n+y\n*** Update File: sub/..\n@@\n-x\n+y\n*** Update File: notes.md\n@@\n-x\n+y\n*** Update File: a.ts\n@@\n-x\n+y')"
   expect_linted "skipped files do not stop later ones" "a.ts,"
 
   export PL_QUIET=1
