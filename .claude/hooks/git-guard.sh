@@ -21,9 +21,9 @@
 # Also blocks `gh pr …` bodies that carry a PR_BODY_FORBIDDEN pattern
 # (see .claude/rules/git.md); scans the raw command string and body-file paths.
 #
-# Input it cannot judge (missing jq, unparseable JSON, no git repo) passes with
-# exit 0. An internal error exits with some other code; the hook wiring decides
-# whether that blocks the tool.
+# Input it cannot judge (missing jq, unparseable JSON) passes with exit 0, and
+# outside a git repo the checks on the current branch are skipped. If the script
+# itself fails with another code, the hook wiring decides whether that blocks.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/profile.sh"

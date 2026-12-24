@@ -93,7 +93,7 @@ claude   # Claude Code
 codex    # Codex
 ```
 
-Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json` and everything under `.codex/hooks/` before trusting. From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether per-hook confirmation (`/hooks`) is still required afterward is unclear — verify hooks actually fire after trusting. Codex skips new or changed hooks until you review and trust them in `/hooks` ([Codex hooks docs](https://learn.chatgpt.com/docs/hooks)), so do this after every `.codex/hooks.json` change. Whether each worktree needs its own trust is unverified.
+Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json` and everything under `.codex/hooks/` before trusting. From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether it also records per-hook trust is unverified — check that hooks actually fire. Codex skips new or changed hooks until you review and trust them in `/hooks` ([Codex hooks docs](https://learn.chatgpt.com/docs/hooks)), so do this after every `.codex/hooks.json` change. In a linked worktree, Codex can read hook definitions from the main checkout, while the commands run the worktree's scripts; whether each worktree needs its own trust is unverified.
 
 ---
 
@@ -244,8 +244,8 @@ On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **g
 
 **Known limits:**
 
-- Without `jq`, protect-config and git-guard let everything through (exit 0), even with `onFailure: "block"`.
-- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127). What Codex does with the tool call then is unverified.
+- Without `jq`, protect-config and git-guard let everything through (exit 0), even with `onFailure: "block"`, and `stop-check` cannot report failures (exit 127, no block decision).
+- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). What Codex does with the tool call then is unverified.
 - `stop-check` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, it passes silently; add a root `Makefile` with a `test:` target.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
 
