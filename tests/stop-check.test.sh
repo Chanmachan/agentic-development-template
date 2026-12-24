@@ -16,6 +16,7 @@
 #
 # Run: bash tests/stop-check.test.sh
 set -uo pipefail
+unset CLAUDE_PROJECT_DIR
 export HOOK_PROFILE=strict
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +51,10 @@ run_stop() { # $1=hook path $2=fixture dir $3=json -> $RC, $OUT
 run_stop_sub() { # $1=hook path $2=fixture dir $3=json -> $RC, $OUT
   mkdir -p "$2/sub"
   OUT="$(cd "$2/sub" && printf '%s' "$3" | PATH="$2/bin:$PATH" bash "$1" 2>/dev/null)"
+  RC=$?
+}
+run_stop_wt() { # $1=hook $2=worktree cwd $3=bin dir $4=project dir $5=json -> $RC, $OUT
+  OUT="$(cd "$2" && printf '%s' "$5" | PATH="$3/bin:$PATH" CLAUDE_PROJECT_DIR="$4" bash "$1" 2>/dev/null)"
   RC=$?
 }
 is_block() { echo "$OUT" | grep -qE '"decision": *"block"'; }
@@ -145,6 +150,28 @@ for HOOK in "${HOOKS[@]}"; do
   { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "subfolder cwd md-only stays silent" \
     || bad "subfolder cwd md-only should skip (rc=$RC out=$OUT)"
   rm -rf "$SUBMD"
+
+  WT_A_BASE="$(mktemp -d)"
+  MAINDIR="$(make_fixture 1)"
+  git_quiet -C "$MAINDIR" worktree add "$WT_A_BASE/linked" -b wt-a-linked \
+    || bad "worktree add failed for case A"
+  echo 'x' > "$WT_A_BASE/linked/src.ts"
+  run_stop_wt "$HOOK" "$WT_A_BASE/linked" "$MAINDIR" "$MAINDIR" '{"stop_hook_active":false}'
+  is_block && ok "linked worktree dirty blocks (main clean)" \
+    || bad "linked worktree dirty should block (rc=$RC out=$OUT)"
+  git_quiet -C "$MAINDIR" worktree remove --force "$WT_A_BASE/linked" 2>/dev/null || true
+  rm -rf "$WT_A_BASE" "$MAINDIR"
+
+  WT_B_BASE="$(mktemp -d)"
+  MAINDIR_B="$(make_fixture 1)"
+  git_quiet -C "$MAINDIR_B" worktree add "$WT_B_BASE/linked" -b wt-b-linked \
+    || bad "worktree add failed for case B"
+  echo 'x' > "$MAINDIR_B/src.ts"
+  run_stop_wt "$HOOK" "$WT_B_BASE/linked" "$MAINDIR_B" "$MAINDIR_B" '{"stop_hook_active":false}'
+  { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "linked worktree clean skips when only main dirty" \
+    || bad "linked worktree clean should skip (rc=$RC out=$OUT)"
+  git_quiet -C "$MAINDIR_B" worktree remove --force "$WT_B_BASE/linked" 2>/dev/null || true
+  rm -rf "$WT_B_BASE" "$MAINDIR_B"
 done
 
 NGIT="$(mktemp -d)"
