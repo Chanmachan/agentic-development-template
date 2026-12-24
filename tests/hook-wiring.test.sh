@@ -39,7 +39,7 @@ CLAUDE_WIRING_EXPECT=(
   'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
   'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
-  'PostToolUse|Write|Edit|MultiEdit|NotebookEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
+  'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'Stop||bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
 )
 
@@ -310,17 +310,25 @@ rm -rf "$(dirname "$FIX")"
 
 echo "Codex SessionStart from linked worktrees"
 SESSION_CMD="$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$CODEX_HOOKS")"
-BASE="$(mktemp -d)"
-MAIN="$BASE/main repo"
-mkdir -p "$MAIN/scripts" "$MAIN/sub"
-cp "$REPO_ROOT/scripts/sync-local-docs.sh" "$MAIN/scripts/"
-echo '/tasks' > "$MAIN/.gitignore"
-: > "$MAIN/sub/.keep"
-git_quiet -C "$MAIN" init -b main
-git_quiet -C "$MAIN" add -A
-git_quiet -C "$MAIN" commit -m seed
-for wt in fresh real; do git_quiet -C "$MAIN" worktree add -b "$wt" "$BASE/$wt wt"; done
-mkdir -p "$BASE/real wt/tasks"
+make_session_fixture() {
+  BASE="$(mktemp -d)"
+  MAIN="$BASE/main repo"
+  mkdir -p "$MAIN/scripts" "$MAIN/sub"
+  cp "$REPO_ROOT/scripts/sync-local-docs.sh" "$MAIN/scripts/"
+  echo '/tasks' > "$MAIN/.gitignore"
+  : > "$MAIN/sub/.keep"
+}
+
+seed_session_worktrees() {
+  git_quiet -C "$MAIN" init -b main
+  git_quiet -C "$MAIN" add -A
+  git_quiet -C "$MAIN" commit -m seed
+  for wt in fresh real; do git_quiet -C "$MAIN" worktree add -b "$wt" "$BASE/$wt wt"; done
+  mkdir -p "$BASE/real wt/tasks"
+}
+
+make_session_fixture
+seed_session_worktrees
 [ -f "$BASE/fresh wt/scripts/sync-local-docs.sh" ] && ok "worktree fixture has the sync script" || bad "worktree fixture is incomplete"
 
 run_wired_stdout "$MAIN" "$SESSION_CMD" '{}'
@@ -335,6 +343,34 @@ run_wired_stdout "$BASE/real wt" "$SESSION_CMD" '{}'
 { [ "$RC" -eq 0 ] && [[ "$OUT" == *"実ディレクトリ"* ]] && [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 2 ]; } \
   && ok "Codex SessionStart prints only the two-line warning for a real tasks directory" \
   || bad "Codex SessionStart real tasks rc=$RC out=$OUT"
+rm -rf "$BASE"
+
+echo "Claude SessionStart from linked worktrees"
+make_session_fixture
+mkdir -p "$MAIN/.claude/hooks"
+cp "$REPO_ROOT/.claude/hooks/worktree-setup.sh" "$MAIN/.claude/hooks/"
+seed_session_worktrees
+{ [ -f "$BASE/fresh wt/.claude/hooks/worktree-setup.sh" ] && [ ! -e "$BASE/fresh wt/tasks" ]; } && ok "Claude worktree fixture has the hook and no tasks yet" \
+  || bad "Claude worktree fixture is incomplete"
+
+run_claude_session() {
+  OUT="$(cd "$1/sub" && printf '{}' | CLAUDE_PROJECT_DIR="$1" bash -c "$ss_cmd" 2>"$BASE/stderr")"
+  RC=$?
+  ERR="$(cat "$BASE/stderr")"
+}
+
+run_claude_session "$MAIN"
+{ [ "$RC" -eq 0 ] && [ -z "$OUT$ERR" ] && [ ! -e "$MAIN/tasks" ]; } && ok "Claude SessionStart does nothing in the main checkout" \
+  || bad "Claude SessionStart main rc=$RC out=$OUT err=$ERR"
+run_claude_session "$BASE/fresh wt"
+{ [ "$RC" -eq 0 ] && [ -z "$OUT$ERR" ]; } && ok "Claude SessionStart is silent in a fresh worktree" \
+  || bad "Claude SessionStart fresh worktree rc=$RC out=$OUT err=$ERR"
+{ [ -L "$BASE/fresh wt/tasks" ] && [ "$BASE/fresh wt/tasks" -ef "$MAIN/tasks" ]; } && ok "Claude SessionStart links tasks to the main checkout" \
+  || bad "Claude SessionStart did not link tasks"
+run_claude_session "$BASE/real wt"
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [[ "$ERR" == *"実ディレクトリ"* ]] && [ "$(printf '%s\n' "$ERR" | wc -l)" -eq 2 ]; } \
+  && ok "Claude SessionStart prints only the two-line warning to stderr for a real tasks directory" \
+  || bad "Claude SessionStart real tasks rc=$RC out=$OUT err=$ERR"
 rm -rf "$BASE"
 
 echo

@@ -100,6 +100,7 @@ both; deleting the script or using `exit 1` also blocked `ls`. Cursor CLI 2026.1
 **Unverified:** Codex on a real machine (tests only execute the wired command strings from a subdirectory);
 how older Claude Code versions treat unknown hook keys.
 
+*(The `SubagentStart` wiring in this paragraph is superseded by the 2026-12-25 addendum below.)*
 Instead, `.claude/hooks/worktree-setup.sh` is wired to **`SessionStart`** (matcher `startup`) and
 **`SubagentStart`** (no matcher), both confirmed as purely additive, "Context only" events with no
 decision/blocking control — `SessionStart`/`SubagentStart` failures render only as a swallowed "hook error"
@@ -135,10 +136,22 @@ warning, because Codex puts that hook's stdout into the model's context. Only Cu
 manual step. In the same change, Codex **protect-config** and **git-guard** gained `onFailure: "block"`
 (older Codex versions unmeasured), and Codex **protect-config** also runs before shell commands, where it
 blocks `apply_patch`: the working directory and patch source of a shell call cannot be judged reliably from
-the command text. Wrappers such as `bash -c`, `eval`, and `xargs` are not inspected. Measured on throwaway
+the command text. The check guards against misuse and is not a boundary; README "Known limits" lists what it
+misses and what it blocks needlessly. Measured on throwaway
 checkouts with Claude Code 2.1.358 and Codex 0.173.0 (hook definitions passed with `-c`, trust bypassed): the
 guards, the symlinks, and the commit attribution setting behaved as described, and a missing Codex guard
 script stopped the shell only with `onFailure: "block"`.
+
+The same change also settles two smaller points in `.claude/settings.json`:
+
+- **`attribution`** is emptied (`commit: ""`, `pr: ""`, `sessionUrl: false`). `.claude/rules/git.md` forbids tool
+  signatures and session URLs, and the commit-msg check and git-guard reject them, so the default text would only
+  make commits and `gh pr` calls fail.
+- **`NotebookEdit`** is wired to **protect-config** only, because a notebook path can be a protected path too. It is
+  not wired to **post-lint**, which has no linter for `.ipynb`: the hook would run and do nothing.
+
+**Unverified:** whether `SessionStart` fires on a fork, and whether Codex loads `.codex/hooks.json` itself. The
+second can only be checked after the merge, because a linked worktree may read the main checkout's file.
 
 ### (c) `contexts/*.md` also exposed as `disable-model-invocation` skills with dynamic injection
 

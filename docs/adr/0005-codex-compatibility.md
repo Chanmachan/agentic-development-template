@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-06-08
-- Last-validated: 2026-12-24
+- Last-validated: 2026-12-25
 
 ## Context
 
@@ -31,7 +31,7 @@ Claude Code のサポートを維持したまま、Codex 互換レイヤーを�
 
 ### 追記 (2026-12-24): 起動パスと `/hooks`
 
-`.codex/hooks.json` の各 `command` は `bash "$(git rev-parse --show-toplevel)/.codex/hooks/…"`（`suggest-compact` のみ `node … .mjs`）の形にし、セッション cwd がサブディレクトリでもスクリプトを解決できるようにした。公式 docs (https://learn.chatgpt.com/docs/hooks) によると、新しい hook と変わった hook は `/hooks` で信頼するまで skip される。定義を変えたら信頼し直す。linked worktree では hook の定義が分岐元から読まれることがあり (同 docs)、worktree ごとに信頼が要るかは未確認。git の外と、`.codex/hooks/` を持たない submodule の中では、パスが解決できず hook は起動しない (exit 127、`node` の hook は 1)。
+`.codex/hooks.json` の各 `command` は `bash "$(git rev-parse --show-toplevel)/.codex/hooks/…"`（`suggest-compact` は `node … .mjs`、`SessionStart` は `scripts/sync-local-docs.sh`）の形にし、セッション cwd がサブディレクトリでもスクリプトを解決できるようにした。公式 docs (https://learn.chatgpt.com/docs/hooks) によると、新しい hook と変わった hook は `/hooks` で信頼するまで skip される。定義を変えたら信頼し直す。信頼する前に見る範囲は `.codex/hooks.json`、`.codex/hooks/`、`scripts/` (hook が `scripts/sync-local-docs.sh` と `scripts/lib/` も実行するため)。linked worktree では hook の定義が分岐元から読まれることがあり (同 docs)、worktree ごとに信頼が要るかは未確認。git の外と、`.codex/hooks/` を持たない submodule の中では、パスが解決できず hook は起動しない (exit 127、`node` の hook は 1)。
 
 ## Consequences
 

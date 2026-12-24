@@ -93,7 +93,7 @@ claude   # Claude Code
 codex    # Codex
 ```
 
-Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json` and everything under `.codex/hooks/` before trusting. From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether it also records per-hook trust is unverified — check that hooks actually fire. Codex skips new or changed hooks until you review and trust them in `/hooks` ([Codex hooks docs](https://learn.chatgpt.com/docs/hooks)), so do this after every `.codex/hooks.json` change. In a linked worktree, Codex can read hook definitions from the main checkout, while the commands run the worktree's scripts; whether each worktree needs its own trust is unverified.
+Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings only when the project's `.codex/` is **trusted** — a persistent decision, so review `.codex/hooks.json`, everything under `.codex/hooks/`, and `scripts/` before trusting (the hooks also run `scripts/sync-local-docs.sh` and `scripts/lib/`). From **0.150.0** onward, untrusted projects also skip project `AGENTS.md`. From **0.169.0** onward, `codex exec` disables project config and MCP in untrusted directories; `codex exec --trust` saves project trust, but whether it also records per-hook trust is unverified — check that hooks actually fire. Codex skips new or changed hooks until you review and trust them in `/hooks` ([Codex hooks docs](https://learn.chatgpt.com/docs/hooks)), so do this after every `.codex/hooks.json` change. In a linked worktree, Codex can read hook definitions from the main checkout, while the commands run the worktree's scripts; whether each worktree needs its own trust is unverified.
 
 ---
 
@@ -191,7 +191,7 @@ These run automatically when the configured agent writes code:
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
 | Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, `--no-verify`, and force-pushes at `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
-| Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. Wrappers such as `bash -c 'apply_patch …'`, `eval`, and `xargs` are not inspected |
+| Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` (and `codex --codex-run-as-apply-patch`) run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. This guards against misuse and is not a boundary — see "Known limits" below |
 | Before commit (Lefthook `pre-commit`) | Checks `AGENTS.md` line count and ADR freshness |
 | Before commit (Lefthook `commit-msg`) | `bash scripts/check-commit-msg.sh` rejects commit messages that don't follow `.claude/rules/git.md` (`prefix: description`, single line, no agent trailers; editor comment lines ignored; `Merge`/`Revert` exempted) |
 | On every PR / push to `main` (GitHub Actions) | Agent-independent backstop: doc-health, the `tests/*.test.sh` suite, and shellcheck re-run in CI regardless of whether local hooks ran — see ADR 0007 |
@@ -270,6 +270,8 @@ The same two guards carry `onFailure: "block"` on **Codex**, where `protect-conf
 git checkout <ref> -- .claude/hooks .codex/hooks scripts/lib
 ```
 
+This overwrites uncommitted changes under those paths, and git cannot bring them back. Copy them somewhere else first.
+
 Two things to know when changing `.codex/hooks.json`:
 
 - Codex asks for the hooks to be reviewed again (`/hooks`) after the file changes.
@@ -279,7 +281,10 @@ Two things to know when changing `.codex/hooks.json`:
 
 **Known limits:**
 
-- Without `jq`, protect-config (Claude / Codex) blocks every edit, and on Codex any shell command that mentions `apply_patch` (exit 2; to recover, install `jq` from a normal terminal; other shell commands still run), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
+- Without `jq`, protect-config (Claude / Codex) blocks every edit, and on Codex any shell command that contains `apply_patch`, `applypatch`, `codex-run-as-apply-patch`, or `*** Begin Patch` (exit 2; to recover, install `jq` from a normal terminal; other shell commands still run), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
+- The shell check for `apply_patch` on Codex guards against misuse and is not a boundary: a shell can write files in many other ways. It reads the command text without parsing quotes, so it errs in both directions:
+  - **Not seen:** `bash -c 'apply_patch …'`, `eval`, and `xargs`; quotes or a JSON escape inside the word (`apply_"patch"`, `apply\u005fpatch`); a quoted prefix (`"env" apply_patch`); a path containing spaces (`"/opt/my tools/apply_patch"`); a prefix whose option takes a value (`sudo -u root apply_patch`); other prefixes (`timeout`, `nice`, `stdbuf`, `setsid`, `builtin`, `coproc`); a leading redirect (`<p.txt apply_patch`).
+  - **Blocked needlessly:** `rg "tool_name|apply_patch"`, `command -v apply_patch`, and a commit message or here-doc with a line that starts with `apply_patch`. Reword the command, or run it from a normal terminal.
 - Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). `onFailure: "block"` on the two guards then stops shell commands and edits, so start Codex from a checkout that has the hooks. Older Codex versions have not been measured.
 - `stop-check` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, it passes silently; add a root `Makefile` with a `test:` target.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.

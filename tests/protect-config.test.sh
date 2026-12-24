@@ -19,6 +19,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOKS=("$REPO_ROOT/.claude/hooks/protect-config.sh" "$REPO_ROOT/.codex/hooks/protect-config.sh")
 
 SHELL_PATCH_REASON="BLOCKED: apply_patch was run through the shell. Use the apply_patch tool directly so its target paths can be checked."
+SHELL_UNREADABLE_REASON="BLOCKED: could not read the shell command of a Bash call that mentions apply_patch; failing closed."
 
 PASS=0
 FAIL=0
@@ -320,6 +321,19 @@ CASES
 "apply_patch|cat"
 "(apply_patch)"
 "apply_patch>out"
+"PATCH_2=x apply_patch < p.txt"
+"/usr/bin/\"apply_patch\" < p.txt"
+"\"'apply_patch'\" < p.txt"
+"\\command apply_patch < p.txt"
+"`apply_patch`"
+"apply_patch(){ :; }"
+"env -i A=1 apply_patch < p.txt"
+"time -p apply_patch < p.txt"
+"codex --codex-run-as-apply-patch x"
+"/opt/bin/codex --codex-run-as-apply-patch x"
+"cd x && \"codex\" '--codex-run-as-apply-patch' x"
+"if ! apply_patch < p.txt; then ls; fi"
+"if A=1 command apply_patch < p.txt; then ls; fi"
 CASES
   while IFS= read -r encoded; do
     run_hook "$HOOK" '{"cwd":"/repo","tool_name":"Bash","tool_input":{"command":'"$encoded"'}}'
@@ -336,7 +350,82 @@ CASES
 "cd docs && ls apply_patch"
 "my_apply_patch < p.txt"
 "make undo apply_patch"
+"FOO=/usr/bin/apply_patch"
+"cat<docs/apply_patch"
+"A=1;grep apply_patch f"
+"make re-do apply_patch"
+"ls do/apply_patch"
+"echo if apply_patch"
+"grep 'while apply_patch' README.md"
+"gh pr create --title x --body \"## notes\n- apply_patch fix\""
+"git log \\\n  --grep apply_patch"
+"grep -rn codex-run-as-apply-patch ."
+"echo codex --codex-run-as-apply-patch"
+"codex exec apply_patch"
 CASES
+
+  echo "$label (known limits, pinned as current behavior rather than desired: not seen)"
+  while IFS= read -r encoded; do
+    run_hook "$HOOK" '{"cwd":"/repo","tool_name":"Bash","tool_input":{"command":'"$encoded"'}}'
+    { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "known limit, not seen: $encoded" || bad "known limit $encoded changed; update README too (rc=$RC out=$OUT)"
+  done <<'CASES'
+"bash -c 'apply_patch < p.txt'"
+"eval 'apply_patch < p.txt'"
+"xargs apply_patch < p.txt"
+"apply_\"patch\" < p.txt"
+"apply\u005fpatch < p.txt"
+"\"env\" apply_patch < p.txt"
+"\"/opt/my tools/apply_patch\" < p.txt"
+"sudo -u root apply_patch < p.txt"
+"timeout 5 apply_patch < p.txt"
+"nice apply_patch < p.txt"
+"stdbuf -o0 apply_patch < p.txt"
+"setsid apply_patch < p.txt"
+"builtin apply_patch < p.txt"
+"coproc apply_patch < p.txt"
+"<p.txt apply_patch"
+CASES
+
+  echo "$label (known limits, pinned as current behavior rather than desired: blocked needlessly)"
+  while IFS= read -r encoded; do
+    run_hook "$HOOK" '{"cwd":"/repo","tool_name":"Bash","tool_input":{"command":'"$encoded"'}}'
+    { [ "$RC" -eq 2 ] && [ "$OUT" = "$SHELL_PATCH_REASON" ]; } && ok "known limit, blocked needlessly: $encoded" || bad "known limit $encoded changed; update README too (rc=$RC out=$OUT)"
+  done <<'CASES'
+"rg \"tool_name|apply_patch\""
+"command -v apply_patch"
+"git commit -m \"docs: x\napply_patch is blocked\""
+"cat > notes.md <<'E'\napply_patch is blocked\nE"
+CASES
+
+  echo "$label (unreadable shell command)"
+  for payload in '{"tool_name":"Bash","tool_input":{"command":["apply_patch","x"]}}' \
+                 '{"tool_name":"Bash","tool_input":{"description":"apply_patch"}}' \
+                 '{"tool_name":"Bash","tool_input":{"command":null,"description":"apply_patch"}}' \
+                 '{"tool_name":"Bash","tool_input":"apply_patch"}' \
+                 '{"tool_name":"Bash","tool_input":{"command":"apply_patch < p.txt"' \
+                 '{"tool_name" : "Bash","tool_input":{"command":"codex --codex-run-as-apply-patch x"'; do
+    run_hook "$HOOK" "$payload"
+    { [ "$RC" -eq 2 ] && [ "$OUT" = "$SHELL_UNREADABLE_REASON" ]; } && ok "deny unreadable $payload" || bad "unreadable $payload should deny (rc=$RC out=$OUT)"
+  done
+  for payload in '{"tool_name":"Bash","tool_input":{"command":["ls"]}}' \
+                 '{"tool_name":"Bash","tool_input":{}}' \
+                 '{"tool_name":"Bash","tool_input":{"path":"/repo/a.ts"}}' \
+                 '{"tool_name":"Bash","tool_input":{"command":"ls"' \
+                 '{"tool_name":"Bash","tool_input":{"command":"","description":"apply_patch"}}' \
+                 '{"tool_name":"Write","tool_input":{"file_path":"/repo/a.md","content":"apply_patch","meta":{"tool_name":"Bash"}}}' \
+                 '{"tool_input":{"file_path":"/repo/a.md","content":"apply_patch","meta":{"tool_name":"Bash"}}}'; do
+    run_hook "$HOOK" "$payload"
+    { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "allow $payload" || bad "$payload should allow (rc=$RC out=$OUT)"
+  done
+
+  echo "$label (nested Bash tool_name)"
+  for payload in '{"tool_name":"Write","tool_input":{"file_path":"/repo/.env","content":"x","meta":{"tool_name":"Bash"}}}' \
+                 '{"tool_name":"Edit","tool_input":{"file_path":"/repo/tsconfig.json","old_string":"a","new_string":"b","tool_name":"Bash"}}' \
+                 '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/repo/tsconfig.json.ipynb","new_source":"x"},"extra":{"tool_name":"Bash"}}' \
+                 '{"tool_name":"Write","tool_input":{"path":"/repo/.env","content":"x","meta":{"tool_name":"Bash"}}}'; do
+    run_hook "$HOOK" "$payload"
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"is a protected"* ]]; } && ok "deny by path $payload" || bad "$payload should deny by path (rc=$RC out=$OUT)"
+  done
 
   big="$(jq -n '{cwd: "/repo", tool_name: "Bash", tool_input: {command: (("echo a=1 b \"c\" /x/y -z; " * 8000) + "apply_patch < p.txt")}}')"
   run_hook "$HOOK" "$big"
@@ -354,12 +443,12 @@ CASES
   OUT="$(printf '%s' '{"tool_input":{"file_path":"/repo/src/ok.ts"}}' | PATH="$NOJQ" bash "$HOOK" 2>&1)"
   RC=$?
   { [ "$RC" -eq 2 ] && echo "$OUT" | grep -q 'BLOCKED:.*jq'; } && ok "missing jq fails closed" || bad "missing jq should block, rc=$RC out=$OUT"
-  for sep in ':' ': ' ' :' ' : '; do
+  for sep in ':' ': ' ' :' ' : ' '  :  ' $'\t:\t'; do
     OUT="$(printf '%s' '{"tool_name"'"$sep"'"Bash","tool_input":{"command":"ls"}}' | PATH="$NOJQ" bash "$HOOK" 2>&1)"
     RC=$?
     { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "missing jq allows an ordinary shell command (separator '$sep')" || bad "missing jq should allow ls with '$sep', rc=$RC out=$OUT"
   done
-  for command in 'apply_patch < p.txt' 'applypatch < p.txt' 'cat <<E\n*** Begin Patch\nE'; do
+  for command in 'apply_patch < p.txt' 'applypatch < p.txt' 'cat <<E\n*** Begin Patch\nE' 'codex --codex-run-as-apply-patch x'; do
     OUT="$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"'"$command"'"}}' | PATH="$NOJQ" bash "$HOOK" 2>&1)"
     RC=$?
     { [ "$RC" -eq 2 ] && echo "$OUT" | grep -q 'BLOCKED:.*jq'; } && ok "missing jq blocks shell $command" || bad "missing jq should block $command, rc=$RC out=$OUT"

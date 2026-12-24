@@ -18,9 +18,6 @@
 # That is only as good as the path it is invoked by: with CLAUDE_PROJECT_DIR
 # unset, the wiring falls back to "." and needs cwd to be the repo root.
 #
-# `matcher: "startup|fork"` leaves out "resume"/"clear": both imply a prior
-# session already ran this setup in the same worktree.
-#
 # Deliberately NOT profile-gated (runs in every HOOK_PROFILE, unlike the
 # other hooks in this directory): this is one-time environment setup
 # (symlinking tasks/), not a behavior guardrail. Skipping it in `minimal`
