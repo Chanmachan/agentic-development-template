@@ -138,7 +138,9 @@ ANALYZE_JQ='
 def refusal: .is_error == true and (
   (try (.content | fromjson) catch null)
   | if type == "array" then (try .[0].content.text catch null) else null end
-  | type == "string" and (. == "Permission denied" or startswith("Denied by permission policy")));
+  | type == "string" and (. == "Permission denied" or startswith("Denied by permission policy")
+    or startswith("No user is available to approve this command")
+    or (startswith("Write permission denied: ") and contains(": Denied by permission policy"))));
 def value: "(?:\"(?:[^\"\\\\]|\\\\.)*\"|\u0027[^\u0027]*\u0027|\\\\.|[^\\s\"\u0027\\\\])+";
 def git_re: "(?<![\\w.-])git[\"\u0027]?[ \\t]+(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--config-env)[ \\t]+"
   + value + "|(?!(?:-[Cc]|--git-dir|--work-tree|--namespace|--config-env)[ \\t])-" + value
@@ -195,9 +197,9 @@ is_within() {
   return 1
 }
 
-common_dir() {
+git_path() {
   local dir
-  dir="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  dir="$(git -C "$1" rev-parse "$2" 2>/dev/null)" || return 1
   (cd "$1" && cd "$dir" && pwd -P)
 }
 
@@ -271,14 +273,16 @@ parse_args() {
 }
 
 preflight_worktree() {
-  local top common line other branch
+  local top common own line other branch
   [ -d "$WT" ] || refuse 1 "no such worktree: $WT"
   WT="$(cd "$WT" && pwd -P)" || refuse 1 "cannot enter the worktree"
   top="$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null)" || refuse 1 "not a git worktree: $WT"
   [ "$(resolve "$top")" = "$WT" ] || refuse 1 "not the top of a worktree: $WT"
-  common="$(common_dir "$WT")" || refuse 1 "cannot find the repository of $WT"
-  [ "$common" = "$(common_dir "$SELF_ROOT")" ] || refuse 1 "the worktree belongs to another repository"
+  common="$(git_path "$WT" --git-common-dir)" || refuse 1 "cannot find the repository of $WT"
+  [ "$common" = "$(git_path "$SELF_ROOT" --git-common-dir)" ] || refuse 1 "the worktree belongs to another repository"
   [ "$WT" != "$SELF_ROOT" ] || refuse 1 "the worktree is this script's own checkout"
+  own="$(git_path "$WT" --git-dir)" || refuse 1 "cannot find the git directory of $WT"
+  [ "$own" != "$common" ] || refuse 1 "the target is the main checkout, not a linked worktree: $WT"
   COMMON_DIR="$common"
 
   git -C "$WT" worktree list --porcelain >"$WORK/worktrees" || refuse 1 "git worktree list failed"

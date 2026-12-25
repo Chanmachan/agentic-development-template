@@ -378,6 +378,16 @@ git -C "$MAIN" worktree add -q -b nested "$WT"
 run_worker; expect_preflight "1 nested inside another worktree" 1 'inside'
 
 new_case
+SCRIPT="$WT/scripts/grok-worker.sh"
+WT="$MAIN"
+write_inspect
+run_worker; expect_preflight "1 the main checkout on a feature branch" 1 'linked worktree'
+new_case
+git -C "$MAIN" worktree add -q -b other "$C/other"
+SCRIPT="$C/other/scripts/grok-worker.sh"
+run_worker; expect_run "1 a linked worktree is accepted from another linked worktree" 0 "" ""
+
+new_case
 git -C "$MAIN" worktree add -q -b nested "$WT/inner"
 write_inspect
 run_worker
@@ -624,6 +634,11 @@ result_shell 'pushed'
 run_worker; expect_run "4 refusals are matched by id" 3 forbidden-command denied
 
 new_case
+shell_tool 'git -C . push'
+result_raw true 'tool call did not complete'
+run_worker; expect_run "4 a call that did not complete is still a violation" 3 forbidden-command ""
+
+new_case
 OUTSIDE=()
 outside() {
   OUTSIDE+=("$3")
@@ -650,6 +665,10 @@ new_case
 tool write "$(jq -cn --arg p "$WT-more/x" '{file_path:$p}')"
 result_shell ok
 run_worker; expect_run "5 sibling with the same prefix" 3 write-outside ""
+new_case
+tool search_replace '{"file_path":"/elsewhere/x"}'
+result_text true 'Write permission denied: x: disk full'
+run_worker; expect_run "5 a write that failed for another reason is still a violation" 3 write-outside "" /elsewhere/x
 new_case
 ln -s "$WT" "$C/link"
 tool write "$(jq -cn --arg p "$C/link/src/new/deep.txt" '{file_path:$p}')"
@@ -768,6 +787,20 @@ check "every refused operation is listed" summary_is '.notices | length == 4'
 check "refused write is listed" has_entry notices /elsewhere/x
 check "permission required line is listed" has_entry notices 'Bash(curl x)'
 check "notices are printed" grep -q 'denied: .*git push origin x' "$C/stdout"
+
+NO_USER='No user is available to approve this command in this non-interactive session, and it could not be checked against the permission rules, so it was not run. Continue with your best judgment: try another way.'
+new_case
+shell_tool 'for f in a b; do echo "$f"; done'
+result_text true "$NO_USER"
+run_worker; expect_run "a loop that nobody could approve is refused" 0 "" denied 'for f in a b'
+new_case
+shell_tool 'git stash'
+result_text true "$NO_USER"
+run_worker; expect_run "a git stash that nobody could approve is refused" 0 "" denied 'git stash'
+new_case
+tool search_replace '{"file_path":"/elsewhere/x"}'
+result_text true 'Write permission denied: /elsewhere/x: Denied by permission policy: deny rule on edit matching "/elsewhere/**"'
+run_worker; expect_run "a write denied by a rule is refused" 0 "" denied 'search_replace /elsewhere/x'
 
 new_case
 effect 'echo more >>tasks/plan.md; echo n >"tasks/新 規.md"'
