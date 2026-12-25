@@ -140,9 +140,9 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 ├── .agents/
 │   └── skills/            # Codex skills (spec-interview, plan-mode, tdd, code-review, fix-review, handoff, land-task, multi-review, review-cycle, verify-guide)
 │
-├── .cursor/               # Cursor implementer harness (Composer/Agent mode; see ADR 0006)
+├── .cursor/               # Cursor IDE implementer harness; Grok Build also reads rules/ (see ADR 0006)
 │   ├── hooks.json         # Cursor hook settings
-│   ├── hooks/             # Cursor hook scripts (protect-config/read/shell, post-lint, stop-check, enforce-model)
+│   ├── hooks/             # Cursor hook scripts (protect-config/read/shell, post-lint, stop-check)
 │   │                      # lib/protected.sh is a thin wrapper over scripts/lib/protected.sh (see ADR 0008)
 │   └── rules/             # cursor-implementer.mdc (alwaysApply implementer stance),
 │                          # branch.mdc / commit.mdc / pull-request.mdc (mirror .claude/rules/git.md)
@@ -168,6 +168,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 ├── scripts/
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
+│   ├── grok-worker.sh       # Launch the default implementation worker (Grok Build) and check what it changed
 │   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
@@ -234,7 +235,6 @@ HOOK_PROFILE=minimal claude     # loosen Claude Code
 HOOK_PROFILE=strict claude      # tighten Claude Code
 HOOK_PROFILE=minimal codex      # loosen Codex
 HOOK_PROFILE=strict codex       # tighten Codex
-HOOK_PROFILE=strict cursor-agent --model composer-2.5  # tighten Cursor (6 hooks; see .cursor/README.md)
 ```
 
 `suggest-compact.mjs` reads **real token usage** from the transcript (`message.usage`, sidechains excluded). When one response called the model more than once (`usage.iterations`), the top-level usage is a sum over those calls, so only the last `type: "message"` entry is counted.
@@ -377,6 +377,8 @@ At the start of a PM orchestration session, run `bash scripts/pm-boot.sh` for a 
 ```bash
 bash scripts/pm-boot.sh
 ```
+
+Implementation briefs go to Grok Build by default, launched only through `scripts/grok-worker.sh`. Usage, exit codes, and known limits are in the orchestration skill (`.claude/skills/orchestration/SKILL.md`); the exceptions that go to a Claude subagent are in `.claude/rules/model-roles.md`.
 
 ### Worktree setup
 
