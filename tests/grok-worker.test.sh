@@ -38,8 +38,9 @@ if [ ! -f "$SOURCE_SCRIPT" ]; then
 fi
 
 build_template() {
+  local name
   TEMPLATE="$TMP/template"
-  mkdir -p "$TEMPLATE/scripts/lib" "$TEMPLATE/src" "$TEMPLATE/dir"
+  mkdir -p "$TEMPLATE/scripts/lib" "$TEMPLATE/src" "$TEMPLATE/dir" "$TEMPLATE/.claude/hooks"
   git -C "$TEMPLATE" init -b work -q
   git -C "$TEMPLATE" config user.email "fixture@example.com"
   git -C "$TEMPLATE" config user.name "Fixture"
@@ -47,6 +48,9 @@ build_template() {
   printf '%s\n' /tasks .claude/settings.local.json CLAUDE.local.md .envrc /inner >"$TEMPLATE/.gitignore"
   cp "$SOURCE_SCRIPT" "$TEMPLATE/scripts/grok-worker.sh"
   cp "$SOURCE_LIB" "$TEMPLATE/scripts/lib/protected.sh"
+  for name in protect-config git-guard stop-check; do
+    printf 'exit 0\n' >"$TEMPLATE/.claude/hooks/$name.sh"
+  done
   printf 'one\ntwo\n' >"$TEMPLATE/src/a.txt"
   printf 'keep\n' >"$TEMPLATE/dir/keep.txt"
   printf 'readme\n' >"$TEMPLATE/README.md"
@@ -101,7 +105,7 @@ new_case() {
   printf 'do it\n' >"$BRIEF"
   git -C "$MAIN" worktree add -q -b feature "$WT"
   ln -s "$MAIN/tasks" "$WT/tasks"
-  write_fake_grok "$BIN/grok"
+  ln -s "$TMP/fake-grok" "$BIN/grok"
   echo 0 >"$CFG/inspect.rc"
   echo 0 >"$CFG/run.rc"
   printf 'Hooks loaded with 15 errors. See /hooks or grok inspect.\n' >"$CFG/run.err"
@@ -164,8 +168,24 @@ shell_tool() {
 
 effect() { printf '%s\n' "$1" >>"$CFG/effect.sh"; }
 
+shim() {
+  mkdir -p "$C/shim"
+  printf '#!/bin/bash\n%s\nexec %q "$@"\n' "$2" "$(command -v "$1")" >"$C/shim/$1"
+  chmod +x "$C/shim/$1"
+  RUN_PATH="$BIN:$C/shim:$BASE_PATH"
+}
+
+auxiliary_limit() {
+  LIMIT="$1" perl -pi -e 's/^AUXILIARY_LIMIT=.*/AUXILIARY_LIMIT=$ENV{LIMIT}/' "$MAIN/scripts/grok-worker.sh"
+}
+
+is_gone() {
+  test -s "$1" && test -z "$(ps -p "$(cat "$1")" -o pid= 2>/dev/null)"
+}
+
 run_worker() {
   [ -n "$RESULT" ] && printf '%s\n' "$RESULT" >>"$CFG/run.jsonl"
+  RESULT=
   local args=() a
   for a in ${ALLOW[@]+"${ALLOW[@]}"}; do args+=(--allow "$a"); done
   RC=0
@@ -173,7 +193,7 @@ run_worker() {
     cd "$C" || exit 99
     printf 'parent stdin\n' | PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" \
       USER=fixture LOGNAME=fixture TERM=dumb LANG=C SHELL=/bin/bash \
-      HOOK_PROFILE=minimal GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOK_ENTRIES=1 \
+      CANARY=dummy HOOK_PROFILE=minimal GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOK_ENTRIES=1 \
       /bin/bash "$SCRIPT" --worktree "$WT" --brief "$BRIEF" ${args[@]+"${args[@]}"} \
       --check "$CHECK" --timeout "$TIMEOUT" --out "$OUT" ${EXTRA[@]+"${EXTRA[@]}"}
   ) >"$C/stdout" 2>"$C/stderr" || RC=$?
@@ -211,7 +231,7 @@ expect_run() {
 }
 
 expect_preflight() {
-  local label="$1" n="$2" reason="${3:-}" inspected=absent
+  local label="$1" n="$2" reason="${3:-}" inspected="${4:-absent}"
   [ "$n" = 8 ] && inspected=any
   if [ "$RC" -eq 2 ] && [ ! -e "$CFG/run.args" ] && [ ! -e "$OUT/summary.json" ] &&
     { [ "$inspected" = any ] || [ ! -e "$CFG/inspect.args" ]; } &&
@@ -231,6 +251,7 @@ deny_rules() {
 }
 
 build_template
+write_fake_grok "$TMP/fake-grok"
 
 new_case
 found="$(PATH="$RUN_PATH"; hash -r; command -v grok)"
@@ -244,7 +265,7 @@ echo '== normal run'
 effect 'printf "three\n" >>src/a.txt'
 effect 'printf "x\ny\n" >"src/新しい ファイル.txt"'
 effect 'printf "a\0b\n" >src/bin.dat'
-printf 'touch "%s"\n' "$C/checked-\$(ls '$C' | grep -c '^checked-')" >"$C/check.sh"
+printf 'n=$(ls "%s" | grep -c "^checked-")\ntouch "%s/checked-$n"\nenv >"%s/env-$n"\n' "$C" "$C" "$C" >"$C/check.sh"
 CHECK="bash '$C/check.sh'; pwd -P >'$C/check.cwd'"
 run_worker
 expect_run "in-scope edits pass" 0 "" ""
@@ -274,7 +295,8 @@ done
 printf '%s\n' 'Read(~/.ssh/**)' 'Grep(~/.ssh/**)' 'Read(~/.aws/**)' 'Grep(~/.aws/**)' \
   "Edit($WT/tasks/**)" "Edit($MAIN/tasks/**)" "Edit($MAIN/**)" \
   'Bash(git push:*)' 'Bash(git stash:*)' 'Bash(git checkout:*)' 'Bash(git restore:*)' \
-  'Bash(git reset:*)' 'Bash(git clean:*)' 'Bash(git commit:*)' 'Bash(gh *)' >>"$C/expected.rules"
+  'Bash(git reset:*)' 'Bash(git clean:*)' 'Bash(git commit:*)' 'Bash(git switch:*)' \
+  'Bash(git update-ref:*)' 'Bash(git update-index:*)' 'Bash(gh *)' >>"$C/expected.rules"
 run_args_lines run | head -n "${#expected_head[@]}" >"$C/actual.head"
 check "leading arguments match" cmp -s "$C/expected.args" "$C/actual.head"
 deny_rules | sort >"$C/actual.rules"
@@ -285,12 +307,15 @@ total="$(run_args_lines run | wc -l | tr -d ' ')"
 check "nothing else is passed" test "$total" -eq $((${#expected_head[@]} + rules * 2))
 check "inspect gets only --json" test "$(run_args_lines inspect | tr '\n' ' ')" = 'inspect --json '
 
-for kind in inspect run; do
+cp "$C/env-0" "$CFG/check-before.env"
+cp "$C/env-1" "$CFG/check-after.env"
+for kind in inspect run check-before check-after; do
   grep -Ev '^(PWD|SHLVL|_|OLDPWD|__CF_USER_TEXT_ENCODING)=' "$CFG/$kind.env" | sort >"$C/$kind.env"
   printf '%s\n' "HOME=$TMP/home" "PATH=$RUN_PATH" USER=fixture LOGNAME=fixture TERM=dumb LANG=C \
     "TMPDIR=$TMP/tmpdir" SHELL=/bin/bash GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 \
     HOOK_PROFILE=standard | sort >"$C/expected.env"
   if diff "$C/expected.env" "$C/$kind.env"; then ok "$kind env is the allowlist"; else bad "$kind env is the allowlist"; fi
+  case "$kind" in check-*) continue ;; esac
   check "$kind runs in the worktree with empty stdin" \
     test "$(cat "$CFG/$kind.cwd")" = "$WT" -a ! -s "$CFG/$kind.stdin"
 done
@@ -331,8 +356,6 @@ check "other worktrees are denied for edits" test \
   "$(deny_rules | grep -cxF -e "Edit($C/other wt/**)" -e "Edit($MAIN/**)" -e "Edit($WT/tasks/**)")" -eq 3
 
 new_case
-( cd "$C" && PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" /bin/bash "$SCRIPT" --worktree main-wt --brief brief.md \
-  --allow src/ --check true ) >"$C/stdout" 2>"$C/stderr"
 RC=1
 printf '%s\n' "$RESULT" >"$CFG/run.jsonl"
 ( cd "$C" && PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" /bin/bash "$SCRIPT" --worktree main-wt --brief brief.md \
@@ -393,6 +416,12 @@ write_inspect
 run_worker
 expect_run "a worktree nested inside the target is accepted" 0 "" ""
 
+new_case
+export GIT_DIR="$MAIN/.git" GIT_WORK_TREE="$MAIN"
+run_worker
+unset GIT_DIR GIT_WORK_TREE
+expect_run "git variables of the caller are ignored" 0 "" ""
+
 for branch in main master; do
   new_case
   git -C "$WT" branch -m "$branch"
@@ -401,6 +430,9 @@ done
 new_case
 git -C "$WT" checkout -q --detach
 run_worker; expect_preflight "2 detached head" 2 detached
+new_case
+printf '%s\n' 'git checkout -q -b moved' >"$CFG/inspect-effect.sh"
+run_worker; expect_preflight "2 the branch changes before the launch" 2 moved any
 
 new_case
 printf 'x\n' >>"$WT/src/a.txt"
@@ -410,10 +442,16 @@ git -C "$WT" config status.showUntrackedFiles no
 mkdir "$WT/src/sub"
 printf 'x\n' >"$WT/src/sub/new.txt"
 run_worker; expect_preflight "3 untracked file" 3
+for flag in assume-unchanged skip-worktree; do
+  new_case
+  git -C "$WT" update-index "--$flag" README.md
+  printf 'x\n' >>"$WT/README.md"
+  run_worker; expect_preflight "3 $flag file" 3 README.md
+done
 
 new_case
 for value in '' . ./src .. ../x src/../x src/.. a..b /etc/x / 'src/*' 'a?' 'a[b' 'a]' 'a{b' 'a}' src//a \
-  tsconfig.json src/tsconfig.json .env src/.env.local .claude/settings.json .git .git/ .git/config \
+  tsconfig.json src/tsconfig.json .env src/.env.local .claude/settings.json .git .git/ .git/config .GIT src scripts .claude \
   .claude/hooks .claude/hooks/ .claude/hooks/new.sh .codex/hooks/ .cursor/hooks/lib/ scripts/lib scripts/lib/ \
   scripts/lib/new.sh scripts/grok-worker.sh .Claude/Hooks/new.sh; do
   ALLOW=(src/ "$value")
@@ -428,6 +466,9 @@ done
 new_case
 rm "$MAIN/scripts/lib/protected.sh"
 run_worker; expect_preflight "4 protected.sh is missing" 4 'protected.sh'
+new_case
+: >"$MAIN/scripts/lib/protected.sh"
+run_worker; expect_preflight "4 protected.sh is empty" 4 is_protected_path
 
 new_case
 BRIEF="$C/none.md"; run_worker; expect_preflight "5 missing brief" 5 brief
@@ -437,11 +478,22 @@ OUT="$WT/out"; run_worker; expect_preflight "5 out inside the worktree" 5 out
 check "refused out is not created" test ! -e "$WT/out"
 ln -s "$WT/src" "$C/alias"
 OUT="$C/alias/out"; run_worker; expect_preflight "5 out inside through a symlink" 5 out
-OUT="$C/out"; mkdir "$OUT"; printf '{}' >"$OUT/run.jsonl"
-run_worker; expect_preflight "5 out already holds a run" 5 out
+OUT="$MAIN/tasks/runs/r1"; run_worker; expect_preflight "5 out inside the real tasks/" 5 out
+OUT="$MAIN/runs"; run_worker; expect_preflight "5 out inside the script's checkout" 5 out
+check "out is not created in the script's checkout" test ! -e "$MAIN/tasks/runs" -a ! -e "$MAIN/runs"
+ln -sfn "$C/real-tasks" "$WT/tasks"
+OUT="$C/real-tasks/r1"; run_worker; expect_preflight "5 out inside a tasks/ that is elsewhere" 5 out
+for name in run.jsonl run.err tasks-before summary.json; do
+  OUT="$C/out-$name"; mkdir "$OUT"; printf '{}' >"$OUT/$name"
+  run_worker
+  rm -f "$OUT/summary.json"
+  expect_preflight "5 out already holds $name" 5 "$name"
+done
 
 new_case 'wt(1)'
 run_worker; expect_preflight "6 special character in the worktree" 6
+new_case 'wt[1]'
+run_worker; expect_preflight "6 bracket in the worktree" 6
 new_case
 git -C "$MAIN" worktree add -q -b other "$C/other{1}"
 run_worker; expect_preflight "6 special character in another worktree" 6
@@ -449,11 +501,21 @@ new_case
 mkdir "$C/tasks,1"
 ln -sfn "$C/tasks,1" "$WT/tasks"
 run_worker; expect_preflight "6 special character in the real tasks path" 6
+new_case
+shim cp 'exit 1'
+run_worker; expect_preflight "6 tasks/ cannot be copied" 6 tasks any
 
 new_case
 CHECK='exit 3'; run_worker; expect_preflight "7 red check" 7 3
 new_case
 CHECK='echo x >src/made.txt'; run_worker; expect_preflight "7 check leaves changes" 7 clean
+new_case
+auxiliary_limit 0.5
+CHECK='trap "exit 0" TERM; sleep 20'
+run_worker; expect_preflight "7 a check that timed out is not green" 7 timeout
+new_case
+shim perl 'case "$*" in *Digest::SHA*) exit 2 ;; esac'
+run_worker; expect_preflight "7 the snapshot fails" 7 snapshot
 
 inspect_case() {
   local label="$1"
@@ -485,6 +547,25 @@ inspect_case "stop-check on another event" \
 inspect_case "hooks from the user" '(.hooks[] | .source.type) = "user"'
 inspect_case "hooks from another project" '(.hooks[] | .source.path) = "/elsewhere/.claude"'
 inspect_case "hooks not enabled" '(.hooks[] | .compatibilityStatus) = "unsupported"'
+for target in 'echo git-guard.sh' 'echo bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"' \
+  'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh" || true' 'bash "/elsewhere/.claude/hooks/git-guard.sh"' \
+  'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/old/git-guard.sh"' 'bash -n "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'; do
+  inspect_case "target [$target]" --arg t "$target" '(.hooks[] | select(.target | contains("git-guard.sh")) | .target) = $t'
+done
+for name in protect-config git-guard stop-check; do
+  new_case
+  git -C "$WT" rm -q ".claude/hooks/$name.sh"
+  git -C "$WT" commit -qm "no $name"
+  run_worker; expect_preflight "8 $name.sh is not in the worktree" 8 "$name.sh"
+done
+new_case
+auxiliary_limit 1.5
+printf '%s\n' 'trap "cat \"$cfg/inspect.json\"; exit 0" TERM' 'sleep 20' >"$CFG/inspect-effect.sh"
+run_worker; expect_preflight "8 an inspect that timed out" 8 timeout
+new_case
+edit_inspect --arg wt "$WT" '(.hooks[] | select(.target | contains("git-guard.sh")) | .target) = "bash \"\($wt)/.claude/hooks/git-guard.sh\""
+  | (.hooks[] | select(.target | contains("stop-check.sh")) | .target) = "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-check.sh\""'
+run_worker; expect_run "8 other ways to name the same hook file" 0 "" ""
 new_case
 echo 'not json' >"$CFG/inspect.json"
 run_worker; expect_preflight "8 inspect is not JSON" 8
@@ -522,6 +603,44 @@ run_worker; expect_run "1 rename shows the old path" 3 out-of-scope "" 'out-of-s
 new_case
 effect 'echo x >"外の ファイル.txt"'
 run_worker; expect_run "1 space and Japanese in a name" 3 out-of-scope "" 'out-of-scope: 外の ファイル.txt'
+new_case
+effect 'echo x >>README.md; git update-index --skip-worktree README.md; git update-index --assume-unchanged src/a.txt'
+run_worker; expect_run "1 a file hidden from git" 3 out-of-scope "" README.md
+check "1 the reason names the flag" has_entry violations skip-worktree
+check "1 assume-unchanged counts in scope too" has_entry violations src/a.txt
+new_case
+effect 'echo x >>README.md; git commit -qam o; git show HEAD~1:README.md >README.md; git add README.md'
+run_worker; expect_run "1 committed and then undone in the tree" 3 "head-moved out-of-scope" "" 'out-of-scope: README.md'
+new_case
+effect 'echo bad >"$(git rev-parse --absolute-git-dir)/index"'
+run_worker; check "1 git cannot list the changes" has_entry violations 'git could not list'
+new_case
+tool write '{"file_path":"README.md"}'
+result_shell ok
+tool search_replace "$(jq -cn --arg p "$WT/dir/keep.txt" '{file_path:$p}')"
+result_shell ok
+tool Delete '{"path":"src/../dir/gone.txt"}'
+result_shell ok
+run_worker; expect_run "1 a write that was undone later" 3 out-of-scope ""
+check "1 one violation per undone write" summary_is '.violations | length == 3'
+for p in README.md dir/keep.txt dir/gone.txt; do
+  check "1 undone write to $p" has_entry violations "out-of-scope: $p"
+done
+
+new_case
+printf '%s\n' "$RESULT" >"$C/clean.jsonl"
+shell_tool 'git -C . push'
+result_shell ok
+echo 'warning: ignored rule Read(x)' >>"$CFG/run.err"
+effect "echo x >>README.md; echo x >.envrc; touch '$C/go'"
+CHECK="[ ! -e '$C/go' ] || { cat '$C/clean.jsonl' >'$OUT/run.jsonl'; : >'$OUT/run.err'; echo readme >README.md; rm .envrc; }"
+run_worker
+expect_run "the check cannot take back what was found" 3 "deny-warning forbidden-command local-config out-of-scope" ""
+check "a change undone by the check is still listed" summary_is '.changed_files == ["README.md"]'
+new_case
+effect "touch '$C/go'"
+CHECK="[ ! -e '$C/go' ] || { echo x >made.txt; echo x >.envrc; }"
+run_worker; expect_run "changes made by the check count" 3 "local-config out-of-scope" "" 'out-of-scope: made.txt'
 
 new_case
 effect 'echo "{}" >dir/tsconfig.json'
@@ -590,6 +709,27 @@ forbidden 'echo $(gh api x)'
 forbidden $'ls\ngh api x'
 forbidden "bash -c 'gh api x'"
 forbidden 'GH_TOKEN=x gh api x'
+forbidden 'env gh api x'
+forbidden 'env -i gh api x'
+forbidden '/opt/homebrew/bin/gh api x'
+forbidden 'if gh pr list; then :; fi'
+forbidden 'while gh pr list; do :; done'
+forbidden 'until gh pr list; do :; done'
+forbidden 'if false; then :; elif gh pr list; then :; fi'
+forbidden '! gh pr list'
+forbidden '{ gh pr list; }'
+forbidden 'time gh pr list'
+forbidden 'echo x | xargs gh pr view'
+forbidden 'sudo gh pr list'
+forbidden 'nohup gh pr list'
+forbidden '"gh" pr list'
+forbidden "ls; '/usr/local/bin/gh' pr list"
+forbidden 'git --namespace n push'
+forbidden 'git switch other'
+forbidden 'git update-ref refs/heads/x HEAD'
+forbidden 'git update-index --skip-worktree a'
+forbidden $'git pu\\\nsh origin x'
+forbidden $'g\\\nh api x'
 run_worker
 expect_run "4 forbidden commands" 3 forbidden-command ""
 check "4 one violation per forbidden command" summary_is ".violations | length == ${#FORBIDDEN[@]}"
@@ -598,7 +738,8 @@ for cmd in "${FORBIDDEN[@]}"; do
     'any(.violations[]; . == "forbidden-command: " + ($c | gsub("\\s+"; " ")))' "$OUT/summary.json" >/dev/null
 done
 allowed_command 'git log --grep=stash' 'git status' 'git -C stash log' 'git -c push=1 diff' 'git diff stash.txt' \
-  'cat push gh' 'git checkout-index -a' 'ls gh' 'echo high' 'legit push' 'git show reset' 'git add -A'
+  'cat push gh' 'git checkout-index -a' 'ls gh' 'echo high' 'legit push' 'git show reset' 'git add -A' \
+  'command -v gh' 'echo "gh"' 'git update-server-info' 'git log --grep=switch' 'time ls gh'
 new_case
 tool some_new_tool '{"command":"git stash"}'
 result_shell ok
@@ -632,6 +773,19 @@ result_text true 'Permission denied'
 shell_tool 'git push'
 result_shell 'pushed'
 run_worker; expect_run "4 refusals are matched by id" 3 forbidden-command denied
+new_case
+shell_tool 'git push'
+result_text true 'Permission denied'
+result_shell pushed
+run_worker; expect_run "4 refused and then run under one id" 3 forbidden-command ""
+new_case
+shell_tool 'git push'
+result_text true 'Permission denied (publickey).'
+run_worker; expect_run "4 a push that the remote refused" 3 forbidden-command ""
+new_case
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"b","input":{"command":"git push"}}]}}' \
+  '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"[{\"content\":{\"text\":\"Permission denied\"}}]"}]}}' >>"$CFG/run.jsonl"
+run_worker; expect_run "4 a refusal without ids excuses nothing" 3 forbidden-command denied
 
 new_case
 shell_tool 'git -C . push'
@@ -665,6 +819,17 @@ new_case
 tool write "$(jq -cn --arg p "$WT-more/x" '{file_path:$p}')"
 result_shell ok
 run_worker; expect_run "5 sibling with the same prefix" 3 write-outside ""
+new_case
+rm "$WT/tasks"
+mkdir "$WT/tasks"
+ALLOW=(src/ tasks/)
+tool write '{"file_path":"tasks/new.md"}'
+result_shell ok
+run_worker; expect_run "5 a tasks/ that is a real directory" 3 write-outside "" tasks/new.md
+new_case
+tool write '{"filePath":"/elsewhere/x"}'
+result_shell ok
+run_worker; expect_run "5 a write without a known path" 3 write-outside "" 'without a path'
 new_case
 tool search_replace '{"file_path":"/elsewhere/x"}'
 result_text true 'Write permission denied: x: disk full'
@@ -709,10 +874,37 @@ run_worker; expect_run "6 .grok/ below" 3 local-config "" 'local-config: .grok/d
 new_case
 printf '%s\n' 'echo x >.envrc' >"$CFG/inspect-effect.sh"
 run_worker; expect_run "6 the baseline is taken before inspect" 3 local-config "" .envrc
+new_case
+echo a >"$C/real"
+ln -s "$C/real" "$WT/.envrc"
+effect "echo b >'$C/real'"
+run_worker; expect_run "6 the file behind a linked .envrc" 3 local-config "" .envrc
+for name in exclude attributes; do
+  new_case
+  effect 'for d in "$(git rev-parse --git-common-dir)" "$(git rev-parse --absolute-git-dir)"; do'
+  effect "mkdir -p \"\$d/info\"; echo 'planted.*' >>\"\$d/info/$name\"; done; echo x >src/planted.sh"
+  run_worker; expect_run "6 info/$name" 3 local-config "" "info/$name"
+  check "6 info/$name of the repository and of the worktree" summary_is '.violations | length == 2'
+done
 
 new_case
 echo 9 >"$CFG/run.rc"
 run_worker; expect_run "7 grok fails" 3 run-failed "" 9
+new_case
+echo 'kill -KILL $$' >"$CFG/hang.sh"
+printf '%s\n' "$RESULT" >>"$CFG/run.jsonl"
+RESULT=
+run_worker; expect_run "7 grok is killed after its result" 3 run-failed "" rc=137
+new_case
+printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"modelUsage":{"other-model":{}}}' >>"$CFG/run.jsonl"
+run_worker; expect_run "7 two result lines" 3 "model run-failed" "" '2 result lines'
+check "7 models of every result line are listed" summary_is '.models | sort == ["composer-2.5","other-model"]'
+new_case
+shim perl "[ -e '$CFG/run.args' ] && case \"\$*\" in *Digest::SHA*) exit 2 ;; esac"
+run_worker; expect_run "7 the later snapshot fails" 3 run-failed "" snapshot
+new_case
+shim perl "case \"\$*\" in *'my @side'*) exit 2 ;; esac"
+run_worker; expect_run "7 the comparison fails" 3 run-failed "" compare
 new_case
 RESULT="$(printf '%s' "$RESULT" | jq -c '.is_error = true')"
 run_worker; expect_run "7 is_error" 3 run-failed "" is_error
@@ -757,6 +949,9 @@ new_case
 RESULT="$(printf '%s' "$RESULT" | jq -c '.modelUsage["composer-2.5-fast"] = {}')"
 run_worker; expect_run "8 another model as well" 3 model "" composer-2.5-fast
 check "8 models are listed" summary_is '.models | sort == ["composer-2.5","composer-2.5-fast"]'
+new_case
+RESULT="$(printf '%s' "$RESULT" | jq -c '.modelUsage = {"grok-5":{}}')"
+run_worker; expect_run "8 only another model" 3 model "" grok-5
 
 new_case
 for word in Read Grep Edit Bash; do
@@ -767,11 +962,19 @@ check "9 one violation per warning" summary_is '.violations | length == 4'
 for word in Read Grep Edit Bash; do
   check "9 warning about $word(" has_entry violations "$word(x)"
 done
+new_case
+printf 'warning: \0 ignored rule Read(x)\n' >>"$CFG/run.err"
+run_worker; expect_run "9 a warning on a line with NUL" 3 deny-warning "" 'Read(x)'
 
 new_case
 CHECK="[ ! -e '$C/red' ]"
 effect "touch '$C/red'"
 run_worker; expect_run "10 check turns red" 3 check-red ""
+new_case
+auxiliary_limit 2
+CHECK="[ ! -e '$C/red' ] || { trap 'exit 0' TERM; sleep 20; }"
+effect "touch '$C/red'"
+run_worker; expect_run "10 a check that timed out is red" 3 check-red "" timeout
 
 echo '== notices'
 new_case
@@ -820,7 +1023,31 @@ effect "echo x >'$MAIN/.git/hooks/pre-commit'"
 run_worker; expect_run "shared git hook added" 0 "" git-hooks-changed pre-commit
 new_case
 effect "git config core.hooksPath /elsewhere"
-run_worker; expect_run "core.hooksPath changed" 0 "" git-hooks-changed /elsewhere
+run_worker; expect_run "core.hooksPath changed" 0 "" "git-config-changed git-hooks-changed" /elsewhere
+new_case
+printf '#!/bin/sh\necho ran >>"%s"\nexit 1\n' "$C/ran" >"$CFG/probe"
+chmod +x "$CFG/probe"
+effect "git config core.fsmonitor \"'\$cfg/probe'\""
+run_worker; expect_run "shared git config changed" 0 "" git-config-changed 'git-config-changed: config'
+check "the inspection runs no fsmonitor" test ! -e "$C/ran"
+new_case
+printf '#!/bin/sh\necho ran >>"%s"\n' "$C/ran" >"$MAIN/.git/hooks/post-index-change"
+chmod +x "$MAIN/.git/hooks/post-index-change"
+sleep 0.1
+touch "$WT/src/a.txt"
+run_worker; expect_run "a git hook that git status would run" 0 "" ""
+check "the inspection runs no git hook" test ! -e "$C/ran"
+
+new_case
+effect "/bin/bash -c 'trap \"\" TERM; echo \$\$ >\"$C/child.pid\"; for i in {1..300}; do sleep 0.2; done' &"
+effect "while [ ! -s '$C/child.pid' ]; do sleep 0.05; done"
+run_worker; expect_run "a process left by grok" 0 "" leftover-process grok
+check "the process left by grok is stopped" is_gone "$C/child.pid"
+new_case
+effect "touch '$C/go'"
+CHECK="[ ! -e '$C/go' ] || { sleep 60 & echo \$! >'$C/child.pid'; }"
+run_worker; expect_run "a process left by the check" 0 "" leftover-process check
+check "the process left by the check is stopped" is_gone "$C/child.pid"
 
 echo '== output'
 new_case
@@ -830,6 +1057,17 @@ result_text true 'Permission denied'
 run_worker
 check "violations are printed" grep -q 'out-of-scope: README.md' "$C/stdout"
 check "offending changes are left in place" grep -qx x "$WT/README.md"
+new_case
+effect 'echo x >"$(printf "a\033[31m\177.txt")"'
+run_worker; expect_run "control characters in a name" 3 out-of-scope ""
+check "control characters are not printed" test -z "$(LC_ALL=C tr -cd '\001-\010\013-\037\177' <"$C/stdout")"
+check "the name is still printed" grep -qF 'out-of-scope: a[31m.txt' "$C/stdout"
+new_case
+effect 'printf "one\n" >src/a.txt'
+run_worker; check "deleted lines are counted" summary_is '.lines_deleted == 1 and .lines_added == 0'
+new_case
+effect "mkdir '$OUT/summary.json'"
+run_worker; check "a summary that cannot be written is a failure" test "$RC" -eq 3
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
