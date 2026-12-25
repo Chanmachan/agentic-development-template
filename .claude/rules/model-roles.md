@@ -20,9 +20,15 @@ Orchestrator–Worker 体制の役割分担。実際の割当は下の「subagen
 | 役割 | 例 |
 |---|---|
 | orchestrator | 上位推論モデル (計画・レビュー統合) |
-| 実装 worker | IDE 実装モデル (例: Cursor Composer)。orchestrator の判断で Claude (opus) |
+| 実装 worker | 既定は Grok Build (composer-2.5)。例外は Claude (opus) の subagent (下の「実装 worker の選び方」) |
 | 反証レビュアー | 別ベンダーのレビュー用モデル |
 | 列挙役 | haiku (`enumerator` agent — 役割に内在する pin) |
+
+## 実装 worker の選び方
+
+- 起動は `scripts/grok-worker.sh` だけ。手で `grok` を起動して実装させない (手順と限界は `orchestration` skill)
+- opus に渡す: 保護ファイルとガード (hook・その配線・起動スクリプト) / 依存の追加 / 元から赤いテストの修理 / 認可 (権限の判定、RLS 等) / DB (migration、本番データに触る処理)。認可と DB はスクリプトでは見分けられないので、brief を書く側が判断する
+- opus に切り替える: 同じ課題で 2 回失敗した / 時間かターンの上限に当たり、brief を分けられない / Grok が使えない
 
 ## subagent のモデル既定
 
@@ -40,7 +46,7 @@ PM から依頼を受けたセッション (レーン) は、依頼文に書か�
 
 - 実装 (本体コード・テストコード) は worker brief で実装 worker に渡す。レーン自身は実装しない
 - 直接書いてよいもの: `tasks/` / spec / ADR / PR 本文 / brief、および worker の diff への 1〜2 行の手直し (報告に書く)
-- worker が使えないとき (limit・障害) は別の実装 worker (subagent 等) に brief を渡す。自分で書くことへの fallback はしない
+- Grok が使えないとき (limit・障害) は opus の subagent に brief を渡す。自分で書くことへの fallback はしない
 - 報告には「実装した主体」を書く。PM はこれで規律を確認する
 - worker の「直した」もレビュアーの「修正済み」も、mutation を撃って実測するまで信じない (`mutation-testing` skill)
 

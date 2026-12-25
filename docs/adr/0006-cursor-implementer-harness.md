@@ -24,6 +24,11 @@ ADR 0002 (Skills-first architecture) は Rules / Skills / Subagents / Hooks の4
    レビュー対応・merge・archive は Claude/Codex に残す。Claude Code での一気通貫も従来どおり維持し、
    タスク単位でどちらに実装させるか選べる。
 
+   **Addendum (2026-12-25)**: 実装 worker の既定を Grok Build (composer-2.5) にし、手動ハンドオフを起動スクリプト
+   `scripts/grok-worker.sh` に置き換えた。スクリプトが起動前の確認、権限の引数、終了後の検査を受け持つ。
+   `.cursor/` は Cursor IDE で実装するときのために残し、`.cursor/rules/` は Grok も読む。例外として Claude に
+   渡す作業は `.claude/rules/model-roles.md`、運用は `orchestration` skill を正とする。
+
 2. **ハーネス間でフックの `profile.sh` は共有せず、各自コピーを持つ** (ADR 0005 §Decision の慣習を踏襲)。
    3系統で `lib/profile.sh` を重複させるが、各ハーネスを単独で読めるほうを優先する。`.cursor` 内では
    3ガードが `lib/protected.sh` を共有する(consumer が複数あり共有ライブラリ化が正当化される)。
@@ -35,6 +40,10 @@ ADR 0002 (Skills-first architecture) は Rules / Skills / Subagents / Hooks の4
    **enforce-model** (protect-read/protect-shell は protect-config の兄弟ガード、enforce-model はモデル強制)。
    minimal=post-lint のみ。ADR 0003 の `suggest-compact` は Cursor へ未移植のため、
    本ハーネスの `strict` は実質 `standard` と同じ 6 フックになる。
+
+   **Addendum (2026-12-25)**: enforce-model を外し、`standard` と `strict` はどちらも残りの 5 フックになった。
+   上の「`standard` は 6 フック」は実装と食い違っていた: `.cursor/hooks/lib/profile.sh` の `standard` の一覧に
+   enforce-model が無く、`strict` でしか動いていなかった。
 
 4. **Cursor の実イベントに合わせてアダプタを配線する**。Cursor の hook は6種
    (`beforeShellExecution`/`beforeMCPExecution`/`beforeReadFile`/`beforeSubmitPrompt` が制御可、
@@ -68,6 +77,11 @@ ADR 0002 (Skills-first architecture) は Rules / Skills / Subagents / Hooks の4
      ペイロードに存在しない場合は fail-open(allow)し、`hook_debug` でログに記録する。
    - 推奨起動: `cursor-agent --model composer-2.5`(standard tier)。`-fast` は同プールの消費が速い
      ため通常は standard を優先する。
+
+   **Addendum (2026-12-25)**: モデルの固定を hook から起動スクリプトへ移し、`enforce-model.sh` と
+   `beforeSubmitPrompt` の配線を消した。`scripts/grok-worker.sh` が `-m composer-2.5` を渡し、終了後に実行記録の
+   `modelUsage` を見て、違うモデルが混じるか記録が無ければ違反にする。理由: Grok は `.cursor` の hook を既定で
+   動かさず、hook の入力にモデル名も無い。失うもの: Cursor IDE を `HOOK_PROFILE=strict` で使うときのモデルの固定。
 
 ## Consequences
 

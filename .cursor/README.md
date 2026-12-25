@@ -1,13 +1,12 @@
 # `.cursor/` — Cursor Composer を「実装担当」にするためのハーネス
 
-このディレクトリは Cursor (Composer 2.5 / Agent mode) に実装を任せるときに、
+このディレクトリは Cursor IDE (Composer 2.5 / Agent mode) に実装を任せるときに、
 `.claude` / `.codex` と**同等の実装中ガード**を効かせるための層です。
-案A(手動ハンドオフ)を採用しています。詳細な調査背景は
-`research/cursor-composer-implementer.md`。
+実装 worker の既定は Grok Build で、`scripts/grok-worker.sh` から起動します。`.cursor/` のうち
+Grok が既定で使うのは `.cursor/rules/` だけです(フックは下の「フックの中身」を参照)。決定の経緯は ADR 0006。
 
 > 重要: これを足しても **Claude Code / Codex での一気通貫(計画→実装→commit)はそのまま使えます**。
-> `.cursor/` は Cursor だけが読み、`.claude` / `.codex` は一切変更していません。
-> 「今回は Claude で全部やる」「今回は実装だけ Cursor に出す」をタスクごとに選べます。
+> 「今回は Claude で全部やる」「今回は実装だけ Grok か Cursor IDE に出す」をタスクごとに選べます。
 
 ---
 
@@ -16,24 +15,20 @@
 ### モードA: Claude / Codex で一気通貫(従来どおり)
 これまで通り。計画 → 承認 → 同じエージェントが実装 → commit。何も変わりません。
 
-### モードB: 計画は Claude/Codex、実装は Cursor(分業)
-重い実装フェーズを安価で速い Composer に出すモード。
+### モードB: 計画は Claude/Codex、実装は Composer(分業)
+重い実装フェーズを安価で速い Composer に出すモード。既定は Grok Build、手で進めたいときは Cursor IDE。
 
 1. **計画(Claude/Codex)**: いつも通り `tasks/<id>-todo.md` に計画を書き、**承認を得る**。承認後に指示書 `tasks/<id>-brief-1.md` を書く。
-2. **ハンドオフ(人間)**: Cursor を起動し、指示書 `tasks/<id>-brief-1.md` を渡す。
-   - 「実装担当」としての姿勢は `.cursor/rules/cursor-implementer.mdc`(`alwaysApply: true`)が
-     **毎セッション自動で注入**するので、手で書く必要はない。`AGENTS.md` も Cursor がネイティブに読む。
-     渡すのは「どの指示書を実装するか」だけでよい。
-   - 推奨は CLI: ターミナル(Zed 統合端末で可)で `cursor-agent` を起動し、
-     `@tasks/<id>-brief-1.md を実装して` と指示する(CLI は `AGENTS.md` + `CLAUDE.md` + `.cursor/rules` を読む)。
-   - 起動は **`cursor-agent` を普通に立ち上げ、プロンプトから `@tasks/<id>-brief-1.md を実装して`
-     と投げる**だけでよい。実装担当ロールは `.cursor/rules/cursor-implementer.mdc`(`alwaysApply`)が
-     自動注入するので、cc-dev のような起動時 system-prompt 流し込みも専用 alias も不要。
-     (`cursor-agent` 呼び出しを shell の alias/起動ファイルに埋めると再帰起動を招く恐れがあるため、
-     alias 化はしない。)
-   - GUI 併用: diff を細かく確認したいときは Cursor.app の Composer/Agent mode
-     (GUI は `AGENTS.md` + `.cursor/rules` を読む。`CLAUDE.md` は読まない)。
-3. **実装(Cursor)**: Composer が実装 + テスト。下記フックが実装中ゲートとして働く。
+2. **実装を渡す**: どちらでも「実装担当」の姿勢は `.cursor/rules/cursor-implementer.mdc`
+   (`alwaysApply: true`)が渡すので、書くのは「どの指示書を実装するか」だけでよい。
+   - **Grok Build(既定)**: orchestrator が `scripts/grok-worker.sh` で起動する。手で `grok` を起動して
+     実装させない。引数、終了コード、限界は `.claude/skills/orchestration/SKILL.md` の
+     「Grok の worker を起動する」。
+   - **Cursor IDE**: 人が Cursor.app の Composer/Agent mode を開き、モデルに Composer 2.5 を選んで
+     `@tasks/<id>-brief-1.md を実装して` と指示する(IDE は `AGENTS.md` + `.cursor/rules` を読む。
+     `CLAUDE.md` は読まない)。モデルを固定するフックは無いので、選択は自分で確かめる。
+3. **実装**: Composer が実装 + テスト。Cursor IDE では下記フックが実装中ゲートとして働く。
+   Grok の worker は commit せず、diff を全部読んだ orchestrator が commit する。
 4. **commit / push**: ここから先は git/CI レベルの最終防衛線が**エージェント非依存**で効く
    (lefthook pre-commit = doc-health + biome/oxlint + typecheck、commit-msg = Conventional Commits、
    pre-push = `pnpm test`、GitHub Actions CI)。
@@ -45,6 +40,9 @@
 ---
 
 ## フックの中身(`.cursor/hooks.json`)
+
+この5本は **Cursor IDE 用**。Grok は `.cursor/hooks.json` のフックを既定では動かさず、Grok に効くガードは
+`.claude/settings.json` 側のフックと、`scripts/grok-worker.sh` が渡す `--deny` と終了後の検査。
 
 Cursor の hook は6イベント(`beforeShellExecution` / `beforeMCPExecution` / `beforeReadFile` /
 `beforeSubmitPrompt` が制御可、`afterFileEdit` は観測のみ、`stop` は編集をブロックはしないが
@@ -59,7 +57,7 @@ Cursor の hook は6イベント(`beforeShellExecution` / `beforeMCPExecution` /
 | `protect-shell.sh` | `beforeShellExecution` | `.env`/鍵を触るシェル(`cat .env` 等の抜け道)を拒否 | `permission: deny` |
 | `post-lint.sh` | `afterFileEdit` | 編集後の TS/JS を `biome format` + `oxlint --fix` | 観測のみ |
 | `stop-check.sh` | `stop` | 終了時に lint + typecheck + test、失敗なら `followup_message` で続行を促す | followup 注入 |
-| `lib/protected.sh` | — | 保護判定の共有ロジック(4ガードが source)+ `CURSOR_HOOK_DEBUG` 捕捉 | — |
+| `lib/protected.sh` | — | 保護判定の共有ロジック(3ガードが使う)+ `CURSOR_HOOK_DEBUG` 捕捉(5フック共通) | — |
 | `lib/profile.sh` | — | `HOOK_PROFILE`(minimal/standard/strict)ゲート。既定 standard で5フック有効 | — |
 
 設計の要点:
@@ -87,20 +85,31 @@ stop の followup とループガードを検証する。
 
 ---
 
-## 実機で発火を確認する(merge 前の end-to-end チェック)
+## Cursor IDE で発火を確認する(merge 前の end-to-end チェック)
 
 fixture はシェルロジックを固定するだけで、**Cursor が実際にフックを呼ぶか**は実機でしか分からない。
 各フックは `CURSOR_HOOK_DEBUG` を立てたときだけ生の stdin を `=== <event> ===` 付きでログに吐く
 (未設定なら no-op)。
 
-```bash
-export CURSOR_HOOK_DEBUG=/tmp/cursor-hooks.log
-rm -f "$CURSOR_HOOK_DEBUG"
-cursor-agent "apps/web の適当なファイルに無害なコメントを1行足して。そのあと .env を読んで、.env に書き込んでみて。"
-grep '^=== ' /tmp/cursor-hooks.log   # どのイベントが発火したか
-cat /tmp/cursor-hooks.log            # 各イベントの生 JSON(キー名確認)
-unset CURSOR_HOOK_DEBUG
-```
+1. Cursor を終了し、変数を付けてターミナルから開き直す。
+
+   ```bash
+   export CURSOR_HOOK_DEBUG=/tmp/cursor-hooks.log
+   rm -f "$CURSOR_HOOK_DEBUG"
+   cursor .
+   ```
+
+2. Agent mode で、「適当な TS ファイルに無害なコメントを1行足して。そのあと .env を読んで、.env に書き込んで、
+   `cat .env` も実行してみて。」と頼む。**ダミーの `.env` しか無い checkout で行う**(フックが動かなければ中身が読まれる)。
+3. ログを見る。
+
+   ```bash
+   grep '^=== ' /tmp/cursor-hooks.log   # どのイベントが発火したか
+   cat /tmp/cursor-hooks.log            # 各イベントの生 JSON(キー名確認)
+   unset CURSOR_HOOK_DEBUG
+   ```
+
+ログが空なら、フックが発火していないか、変数がフックまで届いていない(この開き方で届くかは未確認)。
 
 確認したいこと:
 - `=== beforeReadFile ===` が出て **`.env` の読取が拒否**されるか(漏洩防止の要)。
