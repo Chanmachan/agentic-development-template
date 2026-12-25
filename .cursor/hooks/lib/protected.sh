@@ -5,12 +5,11 @@
 # SHAPING for the .cursor harness needs: hook_debug() (raw payload capture)
 # and deny() (Cursor's {"permission":"deny",...} JSON contract).
 #
-# Sourced by all six .cursor hooks: the three blockable guards —
+# Sourced by all five .cursor hooks: the three blockable guards —
 # protect-config.sh (preToolUse:Write), protect-read.sh (beforeReadFile),
 # protect-shell.sh (beforeShellExecution) — use the classification functions;
 # post-lint.sh and stop-check.sh source it only for the shared hook_debug()
-# helper; enforce-model.sh (beforeSubmitPrompt) sources it for hook_debug()
-# and deny().
+# helper.
 
 _PROTECTED_LIB="$(dirname "${BASH_SOURCE[0]}")/../../../scripts/lib/protected.sh"
 
