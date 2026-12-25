@@ -24,6 +24,10 @@ brew install jq
 brew install gh && gh auth login
 ```
 
+**Optional**
+
+- `grok` (Grok Build CLI) and `perl` — needed only to run the default implementation worker through `scripts/grok-worker.sh`. macOS already ships `perl`.
+
 **Required per language — install for your stack before running Claude Code or Codex**
 
 | Language | Tools | Install |

@@ -29,6 +29,11 @@ ADR 0002 (Skills-first architecture) は Rules / Skills / Subagents / Hooks の4
    `.cursor/` は Cursor IDE で実装するときのために残し、`.cursor/rules/` は Grok も読む。例外として Claude に
    渡す作業は `.claude/rules/model-roles.md`、運用は `orchestration` skill を正とする。
 
+   - 全許可モードは採らない。実測で、ループや `$(...)` を使ったコマンドからダミーの鍵を読めた。`acceptEdits` と
+     `--deny` なら、規則と照合できないコマンドは実行されずに断られる。
+   - Grok に効く hook は `.claude/settings.json` の配線に頼る。Grok のファイル削除は `Delete` ツールなので、
+     `protect-config` の matcher に `Delete` が要る。スクリプトは起動前にこの配線を確かめ、無ければ断る。
+
 2. **ハーネス間でフックの `profile.sh` は共有せず、各自コピーを持つ** (ADR 0005 §Decision の慣習を踏襲)。
    3系統で `lib/profile.sh` を重複させるが、各ハーネスを単独で読めるほうを優先する。`.cursor` 内では
    3ガードが `lib/protected.sh` を共有する(consumer が複数あり共有ライブラリ化が正当化される)。
@@ -82,6 +87,8 @@ ADR 0002 (Skills-first architecture) は Rules / Skills / Subagents / Hooks の4
    `beforeSubmitPrompt` の配線を消した。`scripts/grok-worker.sh` が `-m composer-2.5` を渡し、終了後に実行記録の
    `modelUsage` を見て、違うモデルが混じるか記録が無ければ違反にする。理由: Grok は `.cursor` の hook を既定で
    動かさず、hook の入力にモデル名も無い。失うもの: Cursor IDE を `HOOK_PROFILE=strict` で使うときのモデルの固定。
+   上の推奨起動 `cursor-agent --model composer-2.5` も `scripts/grok-worker.sh` に置き換えた。
+   `scripts/lib/protected.sh` の `enforce-model.sh` は、この hook をまだ持つ派生先を守るために残す。
 
 ## Consequences
 

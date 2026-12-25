@@ -1,6 +1,6 @@
 # Model Roles
 
-Orchestrator–Worker 体制の役割分担。実際の割当は下の「subagent のモデル既定」を正とし、セッション/プロジェクト側で上書き可。
+Orchestrator–Worker 体制の役割分担。実際の割当は、subagent は下の「subagent のモデル既定」、実装 worker は下の「実装 worker の選び方」を正とし、セッション/プロジェクト側で上書き可。
 
 ## 役割表
 
@@ -15,7 +15,7 @@ Orchestrator–Worker 体制の役割分担。実際の割当は下の「subagen
 
 ## モデル割当の例 (参考)
 
-役割ごとの割当例。サブエージェント個別の既定は次節「subagent のモデル既定」が正。
+役割ごとの割当例。サブエージェント個別の既定は下の「subagent のモデル既定」が正。
 
 | 役割 | 例 |
 |---|---|

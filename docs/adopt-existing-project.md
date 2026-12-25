@@ -48,6 +48,7 @@
 - **worktree の `${CLAUDE_PROJECT_DIR}`** は、worktree ではなくセッションを始めた分岐元を指す。hook のスクリプトを `${CLAUDE_PROJECT_DIR}` 相対で参照すると、worktree のブランチで hook を書き換えても、動くのは分岐元のスクリプトのまま。
 - **テンプレートの Claude hook 配線**: `worktree-setup` 1 本 (SessionStart の `startup|fork`) は `${CLAUDE_PROJECT_DIR:-.}`、その他 5 本は `$CLAUDE_PROJECT_DIR` の絶対パス起動。`protect-config` / `git-guard` には `onFailure: "block"`。Codex 側 6 本は `git rev-parse --show-toplevel` からの絶対パスで、`onFailure: "block"` は同じ 2 本だけ。Codex の SessionStart は `scripts/sync-local-docs.sh` を直接呼ぶので、hook だけを写すと `tasks/` の symlink は張られない。
 - **manifest がサブフォルダにしか無いリポジトリ**: `stop-check` は repo の最上位だけを見るので、無言で通る。最上位に `test:` ターゲットのある `Makefile` を置く。個人のオーバーレイなら `.git/info/exclude` にも足す (足さないと未追跡の変更と見なされ、毎回検査が走る)。
+- **Grok の worker**: `scripts/grok-worker.sh` は、対象の worktree に `.claude/hooks/` のガードがあり、プロジェクトの設定から配線されていることを起動前に確かめる。hook が追跡されていない置き方 (個人オーバーレイ) では、起動前に断られる見込み (未確認)。
 - **機密**: クライアント案件の名前・パス・接続情報を、テンプレートや `~/.claude/` の全プロジェクト共通の設定に持ち出さない。
 
 ## 文脈を減らす設定 (任意)

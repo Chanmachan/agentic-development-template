@@ -30,11 +30,13 @@ Grok が既定で使うのは `.cursor/rules/` だけです(フックは下の�
 3. **実装**: Composer が実装 + テスト。Cursor IDE では下記フックが実装中ゲートとして働く。
    Grok の worker は commit せず、diff を全部読んだ orchestrator が commit する。
 4. **commit / push**: ここから先は git/CI レベルの最終防衛線が**エージェント非依存**で効く
-   (lefthook pre-commit = doc-health + biome/oxlint + typecheck、commit-msg = Conventional Commits、
-   pre-push = `pnpm test`、GitHub Actions CI)。
-   - 注意: `doc-health`(ADR staleness / 行数上限)は **lefthook pre-commit でしか走らず CI には無い**。
-     `--no-verify`(規約で禁止)や lefthook を通さない git クライアントでの commit はこの1点を素通りする。
-     lint/typecheck/test は CI でも再実行されるのでそちらは二重に守られる。
+   (lefthook pre-commit = doc-health、commit-msg = prefix 規約の検査、GitHub Actions CI = doc-health +
+   `tests/*.test.sh` + フックの fixture + shellcheck)。
+   - 注意: lint / typecheck (pre-commit) と test (pre-push) は `lefthook.yml` にコメントアウトの例があるだけで、
+     CI にも lint / typecheck は無い。言語を決めたら両方で有効にする。
+     docs だけの変更では、CI の test と shellcheck は skip される。
+   - commit-msg の検査は CI には無い。`--no-verify`(規約で禁止)や lefthook を通さない git クライアントでの
+     commit はこの検査を素通りする。
 5. **レビュー対応・merge・archive**: 従来どおり Claude/Codex 側で(`/fix-review`、`tasks.jsonl` 更新)。
 
 ---
