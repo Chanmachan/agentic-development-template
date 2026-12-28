@@ -99,16 +99,18 @@ bash scripts/grok-worker.sh \
 | 3 | 違反あり (`violations`) | 一覧を見て、採るか、作り直して撃ち直すか、opus に渡すかを決める。自動では何も戻らない。`summary.json` を書けなかったときも 3 |
 
 - 結果は `out:` に出るディレクトリの `summary.json` で見る (違反、要確認、変わったファイル、行数、ターン数、時間)。置き場を決めるなら、worktree の外を `--out` で渡す (`tasks/` の中と、スクリプトを実行する側のチェックアウトの中は断られる)。
+- 起動の前と後で、対象の worktree から見える git の設定 (include 先と、ignore・attributes の共通ファイルの中身を含む) が変わると違反 `git-config` になる。変わった名前だけが出て、値は出ない。このときは変更が隠れていることがあるので、`changed_files` を信用せず、変更ごと捨てる。`branch.*`・`remote.*`・`core.hooksPath` の変化は要確認 (`git-config-changed`、`git-hooks-changed`) にとどまる。
 - 1 回目が赤で終わったら、その変更は引き継がない。起点から作り直した worktree で撃ち直す。
 
 限界:
 
 - 前提にする相手は、手を抜いたりつじつまを合わせたりする worker。同じユーザの権限で動くテストやスクリプトは、検査の記録も書き換えられる。本気で検査を壊しに来る相手は防げない。
 - 残った子プロセスは止めるが (`notices` の `leftover-process`)、プロセスグループを抜けた子は残る。
-- 禁止コマンドは文字の並びで見るので、`rg "git push" docs/` のような語を含む検索も違反に出る。
+- 禁止コマンドは文字の並びで見るので、`rg "git push" docs/` のような語を含む検索も違反に出る。逆に、`timeout 5 gh` や `eval gh` のような前置きが付いた物は拾えない。
+- 実行中に同じ PC の別の作業が git の設定を変えると、違反に出る (`branch.*` と `remote.*` は除く)。
 - hook が止めた操作 (`BLOCKED`) は拒否に数えず、違反に出る。ファイルが変わったかは `changed_files` で見る。
 - 本物の Grok は macOS でしか動かしておらず、Linux では確かめていない。
-- シェルやスクリプトからの worktree の外への書き込みは、`tasks/` と、共有の git の stash・hooks・`config`・`info/` の変化のほかは検査に出ない。worktree の中でも、git が無視するファイルの変更は一部の設定ファイルしか見ない。
+- シェルやスクリプトからの worktree の外への書き込みは、`tasks/` と、共有の git の stash・hooks・`info/`、git の設定の変化のほかは検査に出ない。worktree の中でも、git が無視するファイルの変更は一部の設定ファイルしか見ない。
 - 触ってよい範囲の中のごまかしは機械では見つからない。diff を読むしかない。
 - `--deny` は権限の層の守りで、sandbox ではない。Grok が書いたスクリプトやテストの中から秘密ファイルを読むことは、止まらない見込み (未確認)。秘密の実物を worktree に置かない。
 - `.env.example` も Grok から読めない。要る内容は brief に書く。
