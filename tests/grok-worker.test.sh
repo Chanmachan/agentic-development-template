@@ -96,6 +96,7 @@ new_case() {
   BRIEF="$C/brief.md"
   SCRIPT="$MAIN/scripts/grok-worker.sh"
   RUN_PATH="$BIN:$BASE_PATH"
+  FAKE_HOME="$TMP/home"
   ALLOW=(src/)
   CHECK=true
   TIMEOUT=30
@@ -191,7 +192,7 @@ run_worker() {
   RC=0
   (
     cd "$C" || exit 99
-    printf 'parent stdin\n' | PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" \
+    printf 'parent stdin\n' | PATH="$RUN_PATH" HOME="$FAKE_HOME" TMPDIR="$TMP/tmpdir" \
       USER=fixture LOGNAME=fixture TERM=dumb LANG=C SHELL=/bin/bash \
       CANARY=dummy HOOK_PROFILE=minimal GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOK_ENTRIES=1 \
       /bin/bash "$SCRIPT" --worktree "$WT" --brief "$BRIEF" ${args[@]+"${args[@]}"} \
@@ -399,6 +400,17 @@ WT="$MAIN"; run_worker; expect_preflight "1 the script's own checkout" 1 'own ch
 WT="$MAIN/inner"
 git -C "$MAIN" worktree add -q -b nested "$WT"
 run_worker; expect_preflight "1 nested inside another worktree" 1 'inside'
+new_case
+mkdir "$WT/inner"
+printf '#!/bin/sh\ntouch "%s/planted"\nexec /usr/bin/env "$@"\n' "$C" >"$WT/inner/env"
+chmod +x "$WT/inner/env"
+cp "$WT/inner/env" "$C/env"
+clean_path="$RUN_PATH"
+for value in "inner:$clean_path" "$clean_path:inner" "$BIN:.:$BASE_PATH" ":$clean_path" "$clean_path:" "$BIN::$BASE_PATH"; do
+  RUN_PATH="$value"
+  run_worker; expect_preflight "1 PATH with a relative entry [${value//$TMP/}]" 1 PATH
+done
+check "1 nothing on a relative PATH entry was run" test ! -e "$C/planted"
 
 new_case
 SCRIPT="$WT/scripts/grok-worker.sh"
@@ -448,6 +460,13 @@ for flag in assume-unchanged skip-worktree; do
   printf 'x\n' >>"$WT/README.md"
   run_worker; expect_preflight "3 $flag file" 3 README.md
 done
+new_case
+name="$(printf 'a\033[31m\177\302\233\342\200\256.txt')"
+echo x >"$WT/$name"
+git -C "$WT" add "$name"
+git -C "$WT" commit -qm control
+git -C "$WT" update-index --skip-worktree README.md "$name"
+run_worker; expect_preflight "3 control characters in a flagged name" 3 'README.md a\[31m.txt'
 
 new_case
 for value in '' . ./src .. ../x src/../x src/.. a..b /etc/x / 'src/*' 'a?' 'a[b' 'a]' 'a{b' 'a}' src//a \
@@ -1028,7 +1047,7 @@ new_case
 printf '#!/bin/sh\necho ran >>"%s"\nexit 1\n' "$C/ran" >"$CFG/probe"
 chmod +x "$CFG/probe"
 effect "git config core.fsmonitor \"'\$cfg/probe'\""
-run_worker; expect_run "shared git config changed" 0 "" git-config-changed 'git-config-changed: config'
+run_worker; expect_run "shared git config changed" 3 git-config "" 'git-config: core.fsmonitor'
 check "the inspection runs no fsmonitor" test ! -e "$C/ran"
 new_case
 printf '#!/bin/sh\necho ran >>"%s"\n' "$C/ran" >"$MAIN/.git/hooks/post-index-change"
@@ -1049,6 +1068,192 @@ CHECK="[ ! -e '$C/go' ] || { sleep 60 & echo \$! >'$C/child.pid'; }"
 run_worker; expect_run "a process left by the check" 0 "" leftover-process check
 check "the process left by the check is stopped" is_gone "$C/child.pid"
 
+echo '== git configuration'
+own_home() {
+  FAKE_HOME="$C/home"
+  mkdir -p "$FAKE_HOME/.config/git"
+}
+home_git() { HOME="$FAKE_HOME" git "$@"; }
+shows_only_allowed_env() {
+  grep -qx HOOK_PROFILE=standard "$1" && ! grep -qE '^(CANARY|GROK_CLAUDE_HOOKS_ENABLED)=' "$1"
+}
+hides() {
+  local file
+  for file in "$C/stdout" "$C/stderr" "$OUT/summary.json"; do
+    grep -qF "$1" "$file" && return 1
+  done
+  return 0
+}
+
+new_case
+effect 'git config filter.x.clean "sh -c \"env >>\\\"$PWD/../filter.env\\\"; cat\""'
+effect 'printf "*.txt filter=x\n" >src/.gitattributes; echo three >>src/a.txt'
+run_worker; expect_run "a filter set during the run" 3 git-config "" 'git-config: filter.x.clean'
+check "the filter does not see the caller's environment" shows_only_allowed_env "$C/filter.env"
+new_case
+effect 'git init -q src/sub; cd src/sub; git config user.email x@example.com; git config user.name x; echo a >f.txt'
+effect 'printf "* filter=s\n" >.gitattributes; git add -A; git commit -qm s; echo b >>f.txt; cd ../..; git add src/sub 2>/dev/null'
+effect 'git -C src/sub config filter.s.clean "sh -c \"env >>\\\"$PWD/../filter.env\\\"; cat\""'
+run_worker
+check "a filter of a nested repository does not see the caller's environment" shows_only_allowed_env "$C/filter.env"
+new_case
+export GIT_TRACE="$C/trace"
+run_worker
+unset GIT_TRACE
+expect_run "a trace asked for by the caller" 0 "" ""
+check "no git runs in the caller's environment" test ! -e "$C/trace"
+new_case
+perl -ni -e 'print unless /^  build_environment$/' "$SCRIPT"
+export GIT_TRACE="$C/trace"
+run_worker
+unset GIT_TRACE
+check "without the narrowed environment nothing falls back to the caller's" \
+  test "$RC" -ne 0 -a ! -e "$C/trace" -a ! -e "$CFG/run.args"
+
+hidden_change() {
+  run_worker
+  expect_run "$1" 3 git-config "" "$2"
+}
+new_case
+effect 'printf "* filter=h\n" >"$PWD/../attrs"; git config core.attributesFile "$PWD/../attrs"'
+effect 'git config filter.h.clean "git cat-file blob HEAD:%f"; echo x >>README.md'
+hidden_change "a filter that hides a change" 'git-config: core.attributesfile'
+new_case
+own_home
+effect 'printf "* filter=h\n" >"$HOME/attrs"; git config --global core.attributesFile "$HOME/attrs"'
+effect 'git config --global filter.h.clean "git cat-file blob HEAD:%f"; echo x >>README.md'
+hidden_change "a filter in the global config that hides a change" 'git-config: filter.h.clean'
+new_case
+own_home
+effect 'echo /evil.sh >"$HOME/.config/git/ignore"; echo x >evil.sh'
+hidden_change "a new global ignore file" 'git-config: the contents of core.excludesFile'
+new_case
+own_home
+effect 'echo "* -diff" >"$HOME/.config/git/attributes"'
+hidden_change "a new global attributes file" 'git-config: the contents of core.attributesFile'
+new_case
+effect 'echo /evil.sh >"$PWD/../ex"; git config core.excludesFile "$PWD/../ex"; echo x >evil.sh'
+hidden_change "core.excludesFile is set" 'git-config: core.excludesfile'
+for value in "$TMP/ignore" '~/ignore' ../ignore; do
+  new_case
+  own_home
+  [ "$value" = "$TMP/ignore" ] && value="$C/ignore"
+  echo /old >"$C/ignore"
+  echo /old >"$FAKE_HOME/ignore"
+  git -C "$WT" config core.excludesFile "$value"
+  effect "echo /evil.sh >>'$C/ignore'; echo /evil.sh >>\"\$HOME/ignore\"; echo x >evil.sh"
+  hidden_change "the file behind core.excludesFile changes" 'git-config: the contents of core.excludesFile'
+  check "only the contents are reported" summary_is '.violations | length == 1'
+done
+new_case
+effect 'git config core.fileMode false; chmod +x README.md'
+hidden_change "core.fileMode hides a mode change" 'git-config: core.filemode'
+new_case
+git -C "$WT" config extensions.worktreeConfig true
+effect 'git config --worktree core.fileMode false'
+hidden_change "the config of the worktree alone" 'git-config: core.filemode'
+new_case
+printf '[x]\n\ty = 1\n' >"$C/included"
+git -C "$WT" config include.path "$C/included"
+effect "printf '[x]\n\ty = 2\n' >'$C/included'"
+hidden_change "an included config file" 'git-config: x.y'
+check "the unchanged include is not reported" summary_is '.violations | length == 1'
+
+multi_values() {
+  git -C "$WT" config x.multi one
+  git -C "$WT" config --add x.multi $'two words\nx.other=2'
+  git -C "$WT" config --add x.multi three
+}
+new_case
+multi_values
+effect 'git config --unset x.multi one; git config --add x.multi one'
+hidden_change "the order of repeated names" 'git-config: x.multi'
+new_case
+multi_values
+effect "git config --unset x.multi one"
+hidden_change "one of the repeated names is gone" 'git-config: x.multi'
+new_case
+multi_values
+effect "git config --replace-all x.multi \$'two words\nx.other=3' two"
+hidden_change "the second line of a value" 'git-config: x.multi'
+check "one name is reported once" summary_is '.violations == ["git-config: x.multi"]'
+new_case
+effect 'git config http.proxy "http://me:s3cret@proxy.example"'
+effect 'git config "url.https://me:s3cret@one.example/.insteadOf" one:'
+hidden_change "names without values" 'git-config: http.proxy'
+check "the host in a name is kept" has_entry violations '@one.example/.insteadof'
+check "no secret is shown" hides s3cret
+
+new_case
+multi_values
+git -C "$WT" config url.https://x.example/.insteadOf 'a b'
+effect "git -C '$MAIN' config branch.x.merge refs/heads/x; git -C '$MAIN' config remote.x.url 'https://me:s3cret@x.example/'"
+run_worker; expect_run "branches and remotes of other sessions" 0 "" git-config-changed
+check "they are one notice" summary_is '.notices | length == 1'
+check "no secret of a remote is shown" hides s3cret
+new_case
+own_home
+effect 'git config --global branch.x.merge refs/heads/x'
+run_worker; expect_run "an exempt name in the global config" 0 "" git-config-changed
+new_case
+own_home
+echo '*.log' >"$FAKE_HOME/.config/git/ignore"
+effect 'echo x >out.log; echo x >>src/a.txt'
+run_worker; expect_run "a global ignore that stays the same keeps working" 0 "" ""
+check "the ignored file is not a change" summary_is '.changed_files == ["src/a.txt"]'
+new_case
+own_home
+home_git config --global filter.lfs.clean 'sed s/^real/pointer/'
+home_git config --global filter.lfs.smudge 'sed s/^pointer/real/'
+home_git config --global filter.lfs.required true
+printf '*.big filter=lfs diff=lfs merge=lfs -text\n' >"$WT/.gitattributes"
+echo 'real 1' >"$WT/src/a.big"
+echo 'real 1' >"$WT/src/b.big"
+home_git -C "$WT" add -A
+home_git -C "$WT" commit -qm big
+effect 'sleep 1; echo "real 1" >src/a.big; echo "real 2" >src/b.big'
+run_worker; expect_run "a filter that was there before keeps working" 0 "" ""
+check "the fixture stores a pointer" test "$(git -C "$WT" cat-file blob HEAD:src/a.big)" = 'pointer 1'
+check "only the real change is listed" summary_is '.changed_files == ["src/b.big"]'
+
+new_case
+shim git 'case " $* " in *" config --list "*) exit 3 ;; esac'
+run_worker; expect_preflight "7 the git config cannot be read" 7 snapshot
+new_case
+shim git "[ -e '$CFG/run.args' ] && case \" \$* \" in *' config --list '*) exit 3 ;; esac"
+run_worker; expect_run "7 the git config cannot be read later" 3 run-failed "" snapshot
+new_case
+shim git "[ -e '$CFG/run.args' ] && case \" \$* \" in *' core.excludesFile '*) exit 3 ;; esac"
+run_worker; expect_run "7 core.excludesFile cannot be read later" 3 run-failed "" snapshot
+
+new_case
+effect 'echo x >>README.md; start=$(git rev-parse HEAD); git add README.md; tree=$(git write-tree)'
+effect 'git replace "$start" "$(git -c user.name=x -c user.email=x@example.com commit-tree "$tree" -m x)"'
+run_worker; expect_run "a replaced start commit" 3 out-of-scope "" 'out-of-scope: README.md'
+
+echo '== the check and the records'
+wipe_case() {
+  new_case
+  effect "echo x >>README.md; touch '$C/go'"
+  CHECK="[ ! -e '$C/go' ] || { git show HEAD:README.md >README.md; for d in \"\$TMPDIR\"/grok-worker-work.*; do $2; done; }"
+  shell_tool 'git stash'
+  result_shell ok
+  run_worker
+  check "$1: rc is 3 with a summary" test "$RC" -eq 3 -a -s "$OUT/summary.json"
+  check "$1: the change found before is kept" has_entry violations 'out-of-scope: README.md'
+  check "$1: the command found before is kept" has_entry violations 'forbidden-command: git stash'
+  check "$1: the other figures are kept" summary_is \
+    '.exit_code == 3 and .num_turns == 3 and .models == ["composer-2.5"] and (.changed_files | index("README.md") != null)'
+}
+wipe_case "the check truncates the records" 'for f in "$d"/*; do : >"$f"; done'
+wipe_case "the check deletes the records" 'rm -f "$d"/*'
+wipe_case "the check deletes the work directory" 'rm -rf "$d"'
+new_case
+effect "touch '$C/go'"
+CHECK="[ ! -e '$C/go' ] || rm -rf \"\$TMPDIR\"/grok-worker-work.*"
+run_worker
+check "a clean run whose records are gone is not green" test "$RC" -eq 3 -a -s "$OUT/summary.json"
+
 echo '== output'
 new_case
 effect 'echo x >>README.md'
@@ -1062,6 +1267,10 @@ effect 'echo x >"$(printf "a\033[31m\177.txt")"'
 run_worker; expect_run "control characters in a name" 3 out-of-scope ""
 check "control characters are not printed" test -z "$(LC_ALL=C tr -cd '\001-\010\013-\037\177' <"$C/stdout")"
 check "the name is still printed" grep -qF 'out-of-scope: a[31m.txt' "$C/stdout"
+new_case
+effect 'echo x >"$(printf "b\342\200\256\342\201\246\342\200\213.txt")"'
+run_worker; expect_run "format characters in a name" 3 out-of-scope ""
+check "format characters are not printed" grep -qxF '  - out-of-scope: b.txt' "$C/stdout"
 new_case
 effect 'printf "one\n" >src/a.txt'
 run_worker; check "deleted lines are counted" summary_is '.lines_deleted == 1 and .lines_added == 0'

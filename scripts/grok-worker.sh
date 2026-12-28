@@ -138,6 +138,36 @@ for (sort keys %all) {
 close STDOUT or die;
 '
 
+CONFIG_PL='
+use Digest::SHA qw(sha256_hex);
+my ($hooks_path, %file) = @ARGV;
+local $/;
+my @f = split /\0/, scalar(<STDIN>) // "", -1;
+pop @f;
+my (%entries, $last);
+while (my ($scope, $entry) = splice @f, 0, 2) {
+  next if $scope eq "command";
+  my ($name) = $entry =~ /\A([^\n]*)/;
+  $last = substr $entry, length($name) + 1 if $name eq "core.hookspath";
+  my $exempt = $name =~ /\A(?:(?:branch|remote)\.|core\.hookspath\z)/;
+  $name =~ s{://.*@}{://***@};
+  push @{ $entries{$exempt ? "git-config-changed: branch.*, remote.* or core.hooksPath" : "git-config: $name"} }, $entry;
+}
+open my $fh, ">", $hooks_path or die;
+print $fh $last // "";
+close $fh or die;
+print "$_\0", sha256_hex(pack "(N/a*)*", @{ $entries{$_} }), "\0" for sort keys %entries;
+for (sort keys %file) {
+  my $sha = Digest::SHA->new(256);
+  my $state = !-e $file{$_} ? "missing" : !-f _ ? "other"
+    : eval { $sha->addfile($file{$_}, "b"); 1 } ? $sha->hexdigest : "unreadable";
+  print "git-config: the contents of $_\0$state\0";
+}
+close STDOUT or die;
+'
+
+SHOWN_JQ='def shown: gsub("\\s+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "");'
+
 INSPECT_JQ='
 def runs($file): (.target // "") as $target
   | ["$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}", "${CLAUDE_PROJECT_DIR:-.}", (.source.path | rtrimstr("/.claude"))]
@@ -227,7 +257,7 @@ is_within() {
 
 git_path() {
   local dir
-  dir="$(git -C "$1" rev-parse "$2" 2>/dev/null)" || return 1
+  dir="$(quiet_git -C "$1" rev-parse "$2" 2>/dev/null)" || return 1
   (cd "$1" && cd "$dir" && pwd -P)
 }
 
@@ -246,7 +276,7 @@ has_rule_characters() {
 }
 
 quiet_git() {
-  git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+  env -i "${GROK_ENV[@]}" git --no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
 }
 
 list_hidden() {
@@ -260,7 +290,8 @@ require_clean() {
   [ -z "$state" ] || refuse "$1" "the worktree is not clean: $(printf '%s' "$state" | head -3 | tr '\n' ' ')"
   list_hidden || refuse "$1" "git ls-files failed"
   [ ! -s "$WORK/hidden" ] ||
-    refuse "$1" "files are marked assume-unchanged or skip-worktree: $(tr '\0' '\n' <"$WORK/hidden" | head -3 | tr '\n' ' ')"
+    refuse "$1" "files are marked assume-unchanged or skip-worktree: $(jq -nr --rawfile hidden "$WORK/hidden" \
+      "$SHOWN_JQ"' $hidden | split("\u0000")[:-1][:3] | map(shown) | join(" ")')"
 }
 
 run_limited() {
@@ -314,11 +345,15 @@ parse_args() {
   done
 }
 
+preflight_path() {
+  case ":${PATH:-}:" in *:[!/]*) refuse 1 "PATH has an entry that is not an absolute path" ;; esac
+}
+
 preflight_worktree() {
   local top common own line other
   [ -d "$WT" ] || refuse 1 "no such worktree: $WT"
   WT="$(cd "$WT" && pwd -P)" || refuse 1 "cannot enter the worktree"
-  top="$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null)" || refuse 1 "not a git worktree: $WT"
+  top="$(quiet_git -C "$WT" rev-parse --show-toplevel 2>/dev/null)" || refuse 1 "not a git worktree: $WT"
   [ "$(resolve "$top")" = "$WT" ] || refuse 1 "not the top of a worktree: $WT"
   common="$(git_path "$WT" --git-common-dir)" || refuse 1 "cannot find the repository of $WT"
   [ "$common" = "$(git_path "$SELF_ROOT" --git-common-dir)" ] || refuse 1 "the worktree belongs to another repository"
@@ -416,7 +451,7 @@ build_denies() {
 
 build_environment() {
   local name
-  GROK_ENV=(env -i)
+  GROK_ENV=()
   for name in HOME PATH USER LOGNAME TERM LANG TMPDIR SHELL; do
     [ -n "${!name+set}" ] && GROK_ENV+=("$name=${!name}")
   done
@@ -426,7 +461,7 @@ build_environment() {
 preflight_check() {
   local rc=0
   run_limited "the check before the run" "$AUXILIARY_LIMIT" "$OUT/check-before.log" "$OUT/check-before.err" \
-    "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
+    env -i "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] ||
     refuse 7 "the check is not green (rc=$rc${STOPPED:+, $STOPPED}), see $OUT/check-before.log and check-before.err"
   require_clean 7
@@ -436,7 +471,7 @@ preflight_inspect() {
   local rc=0 cwd path claude verdict name sources=()
   command -v grok >/dev/null || refuse 8 "grok is not on PATH"
   run_limited "grok inspect" "$AUXILIARY_LIMIT" "$OUT/inspect.json" "$OUT/inspect.err" \
-    "${GROK_ENV[@]}" grok inspect --json || rc=$?
+    env -i "${GROK_ENV[@]}" grok inspect --json || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] || refuse 8 "grok inspect failed (rc=$rc${STOPPED:+, $STOPPED}), see $OUT/inspect.err"
   cwd="$(jq -er '.cwd | strings' "$OUT/inspect.json" 2>/dev/null)" || refuse 8 "grok inspect gave no readable cwd"
   [ "$(resolve "$cwd")" = "$WT" ] || refuse 8 "grok inspect ran in another directory: $cwd"
@@ -452,17 +487,31 @@ preflight_inspect() {
   done
 }
 
+config_file() {
+  local path rc=0
+  path="$(quiet_git -C "$WT" config --type=path --get "$1")" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  [ "$rc" -eq 0 ] || path="${HOME:-}/.config/git/$2"
+  case "$path" in
+    '' | /*) printf '%s' "$path" ;;
+    *) printf '%s' "$WT/$path" ;;
+  esac
+}
+
 snapshot_shared() {
+  local excludes attributes
+  excludes="$(config_file core.excludesFile ignore)" &&
+    attributes="$(config_file core.attributesFile attributes)" || return 1
   perl -e "$SNAPSHOT_PL" -- \
     'local-config: %s' "$WT" "${LOCAL_CONFIG[@]}" -- \
     'local-config: %s of the repository' "$COMMON_DIR" info/exclude info/attributes -- \
     'local-config: %s of the worktree' "$OWN_DIR" info/exclude info/attributes -- \
-    'git-config-changed: %s' "$COMMON_DIR" config config.worktree -- \
-    'git-config-changed: %s of the worktree' "$OWN_DIR" config.worktree -- \
+    'git-config-changed: %s of the main checkout' "$COMMON_DIR" config.worktree -- \
     'git-hooks-changed: %s' "$COMMON_DIR" hooks >"$WORK/shared.$1" &&
-    quiet_git -C "$WT" stash list --format=%H >"$WORK/stash.$1" || return 1
-  git -C "$WT" config --get core.hooksPath >"$WORK/hooks-path.$1"
-  [ $? -le 1 ]
+    quiet_git -C "$WT" config --list --show-scope -z |
+    perl -e "$CONFIG_PL" -- "$WORK/hooks-path.$1" core.excludesFile "$excludes" core.attributesFile "$attributes" \
+      >>"$WORK/shared.$1" &&
+    quiet_git -C "$WT" stash list --format=%H >"$WORK/stash.$1"
 }
 
 snapshot_tasks() {
@@ -471,8 +520,8 @@ snapshot_tasks() {
     perl -e "$SNAPSHOT_PL" -- 'tasks-changed: %s' "$dir" . >"$WORK/tasks.$1"
 }
 
-violation() { printf '%s\0' "$1: $2" >>"$WORK/violations"; }
-notice() { printf '%s\0' "$1: $2" >>"$WORK/notices"; }
+violation() { VIOLATIONS+=("$1: $2"); }
+notice() { NOTICES+=("$1: $2"); }
 
 report_changes() {
   local item
@@ -482,7 +531,7 @@ report_changes() {
   fi
   while IFS= read -r -d '' item; do
     case "$item" in
-      "local-config: "*) violation local-config "${item#*: }" ;;
+      "local-config: "* | "git-config: "*) violation "${item%%: *}" "${item#*: }" ;;
       *) notice "${item%%: *}" "${item#*: }" ;;
     esac
   done <"$WORK/differences"
@@ -496,7 +545,7 @@ launch() {
   snapshot_tasks before || refuse 6 "the snapshot of tasks/ failed: $TASKS"
   [ "$(quiet_git -C "$WT" symbolic-ref -q HEAD)" = "$BRANCH" ] || refuse 2 "the branch moved away from ${BRANCH#refs/heads/}"
   SECONDS=0
-  run_limited grok "$TIMEOUT" "$OUT/run.jsonl" "$OUT/run.err" "${GROK_ENV[@]}" grok --cwd "$WT" --prompt-file "$BRIEF" \
+  run_limited grok "$TIMEOUT" "$OUT/run.jsonl" "$OUT/run.err" env -i "${GROK_ENV[@]}" grok --cwd "$WT" --prompt-file "$BRIEF" \
     -m "$MODEL" --max-turns "$MAX_TURNS" --permission-mode acceptEdits --disallowed-tools Agent \
     --output-format streaming-messages-json "${DENIES[@]}" || rc=$?
   DURATION=$SECONDS
@@ -521,12 +570,16 @@ collect_changes() {
       quiet_git -C "$WT" diff --cached --name-only --no-renames -z "$START" -- &&
       quiet_git -C "$WT" diff --name-only --no-renames -z "$START" HEAD -- &&
       quiet_git -C "$WT" ls-files --others --exclude-standard -z
-  } >>"$WORK/changed.raw" && list_hidden || violation out-of-scope "git could not list the changes"
-  unique "$WORK/changed.raw" "$WORK/changed" || violation run-failed "the list of changes could not be read"
+  } >"$WORK/changed.raw" && list_hidden || violation out-of-scope "git could not list the changes"
+  unique <"$WORK/changed.raw" >"$WORK/changed" || violation run-failed "the list of changes could not be read"
 }
 
 unique() {
-  perl -0 -ne 'print unless $seen{$_}++' "$1" >"$2"
+  perl -0 -ne 'print unless $seen{$_}++'
+}
+
+records() {
+  [ $# -eq 0 ] || printf '%s\0' "$@" | unique
 }
 
 count_lines() {
@@ -542,6 +595,7 @@ count_lines() {
 inspect_changes() {
   local path head branch
   while IFS= read -r -d '' path; do
+    CHANGED+=("$path")
     is_allowed "$path" || violation out-of-scope "$path"
   done <"$WORK/changed"
   while IFS= read -r -d '' path; do
@@ -579,6 +633,7 @@ inspect_record() {
       violation out-of-scope "${real#"$WT"/}"
     fi
   done < <(jq -j '.writes[] + "\u0000"' "$WORK/record.json")
+  RECORD="$(cat "$WORK/record.json")"
 }
 
 inspect_result() {
@@ -638,7 +693,7 @@ inspect_state() {
 check_again() {
   local rc=0
   run_limited "the check after the run" "$AUXILIARY_LIMIT" "$OUT/check-after.log" "$OUT/check-after.err" \
-    "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
+    env -i "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] ||
     violation check-red "rc=$rc${STOPPED:+, $STOPPED}, see $OUT/check-after.log and check-after.err"
 }
@@ -649,8 +704,10 @@ write_summary() {
   [ "$GROK_STOPPED" = timeout ] && timed_out=true
   jq -n --argjson exit_code "$1" --argjson duration "$DURATION" --argjson timed_out "$timed_out" \
     --argjson added "${lines% *}" --argjson deleted "${lines#* }" \
-    --slurpfile record "$WORK/record.json" --rawfile changed "$WORK/changed" \
-    --rawfile violations "$WORK/violations.all" --rawfile notices "$WORK/notices.all" '
+    --slurpfile record <(printf '%s' "$RECORD") \
+    --rawfile changed <(records ${CHANGED[@]+"${CHANGED[@]}"}) \
+    --rawfile violations <(records ${VIOLATIONS[@]+"${VIOLATIONS[@]}"}) \
+    --rawfile notices <(records ${NOTICES[@]+"${NOTICES[@]}"}) '
     def items: split("\u0000")[:-1];
     $record[0].result as $r | $record[0].models as $models
     | {
@@ -663,25 +720,24 @@ write_summary() {
 }
 
 print_list() {
-  jq -r --arg k "$1" '.[$k] | "\($k): \(length)", (.[] | "  - " + (gsub("\\s+"; " ") | gsub("\\p{Cc}"; "")))' "$OUT/summary.json"
+  jq -r --arg k "$1" "$SHOWN_JQ"' .[$k] | "\($k): \(length)", (.[] | "  - " + shown)' "$OUT/summary.json"
 }
 
 main() {
   local code=0
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
   parse_args "$@"
+  preflight_path
+  build_environment
   SELF_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || refuse 1 "cannot find this script's checkout"
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/grok-worker-work.XXXXXX")" || refuse 5 "cannot create a work directory"
   trap 'rm -rf "$WORK"' EXIT
-  : >"$WORK/violations"
-  : >"$WORK/notices"
-  : >"$WORK/changed.raw"
+  VIOLATIONS=() NOTICES=() CHANGED=()
 
   preflight_worktree
   preflight_allow
   preflight_files
   build_denies
-  build_environment
   preflight_check
   START="$(quiet_git -C "$WT" rev-parse HEAD)" || refuse 7 "cannot read HEAD"
   snapshot_shared before || refuse 7 "the snapshot before the run failed"
@@ -698,8 +754,7 @@ main() {
   check_again
   inspect_state
 
-  [ -s "$WORK/violations" ] && code=3
-  unique "$WORK/violations" "$WORK/violations.all" && unique "$WORK/notices" "$WORK/notices.all" || code=3
+  [ "${#VIOLATIONS[@]}" -eq 0 ] || code=3
   if ! write_summary "$code"; then
     printf 'grok-worker: summary.json could not be written: %s\n' "$OUT" >&2
     exit 3
