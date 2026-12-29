@@ -87,7 +87,7 @@ bash scripts/grok-worker.sh \
 
 - **brief の大きさ**: 上限 (既定は `--max-turns 60`、`--timeout 1200` 秒) で終わる 1 スライス。大きければ分ける。
 - **`--allow`**: 触ってよいファイルか、末尾に `/` を付けたディレクトリ。repo の root からの相対パスで書く。glob、保護ファイル、ガードは断られる。新しく作るファイルとテストも含める。
-- **`--check`**: 対象の worktree で、起動の前と後に走る。起動の前にも緑で、worktree を汚さないこと。Grok と同じ絞った環境変数で走るので、ほかに要る変数はコマンドの中で渡す (`FOO=1 make test`)。
+- **`--check`**: 対象の worktree で、起動の前と後に走る。起動の前にも緑で、worktree を汚さないこと。Grok と同じ絞った環境変数で走るので、ほかに要る変数はコマンドの中で渡す (`FOO=1 make test`)。`XDG_CONFIG_HOME` は、設定されていれば渡る。
 - **既存のテスト**: 変えさせないなら `--allow` に入れない (範囲外として違反になる)。入れると書き換えて緑にしても検査を通るので、base の assertion と突き合わせる。直せない brief の実測では、変えるなと書いた既存のテストを書き換えて緑にした (1 回。範囲外として検出)。
 - **シェルの書き方**: 許可は `acceptEdits` + `--deny` で、規則と照合できないコマンドは実行されずに断られる。実測で断られたのは、ループ、`$(...)`、`$?` などの変数、`rg … || grep -rn …`。`make test`、`git status && git branch -a`、ファイルを名指しした `bash -n` は通った。brief には「ファイルを名指しし、ループ・`$(...)`・変数を使わず、1 コマンドずつ実行する」と書き、確認は `make test` のような 1 コマンドにまとめる。断られた物は `notices` の `denied` に出る。
 - **続きの brief**: 前の diff を読んで commit してから渡す。汚れた worktree は断られる。
@@ -100,6 +100,7 @@ bash scripts/grok-worker.sh \
 
 - 結果は `out:` に出るディレクトリの `summary.json` で見る (違反、要確認、変わったファイル、行数、ターン数、時間)。置き場を決めるなら、worktree の外を `--out` で渡す (`tasks/` の中と、スクリプトを実行する側のチェックアウトの中は断られる)。
 - 起動の前と後で、対象の worktree から見える git の設定 (include 先と、ignore・attributes の共通ファイルの中身を含む) が変わると違反 `git-config` になる。変わった名前だけが出て、値は出ない。このときは変更が隠れていることがあるので、`changed_files` を信用せず、変更ごと捨てる。`branch.*`・`remote.*`・`core.hooksPath` の変化は要確認 (`git-config-changed`、`git-hooks-changed`) にとどまる。
+- 起動の後に増えたか中身が変わった `.gitignore` (`--allow` の中は除く) がファイルを隠していると、`.gitignore` のパスと隠れた名前 (先頭 3 件) と件数が出る。開始 commit で追跡中のファイルがあるフォルダなら違反 `out-of-scope`、新しいフォルダだけなら要確認 `hidden-files`。隠れたファイルは `changed_files` に入らない。
 - 1 回目が赤で終わったら、その変更は引き継がない。起点から作り直した worktree で撃ち直す。
 
 限界:
@@ -111,6 +112,8 @@ bash scripts/grok-worker.sh \
 - hook が止めた操作 (`BLOCKED`) は拒否に数えず、違反に出る。ファイルが変わったかは `changed_files` で見る。
 - 本物の Grok は macOS でしか動かしておらず、Linux では確かめていない。
 - シェルやスクリプトからの worktree の外への書き込みは、`tasks/` と、共有の git の stash・hooks・`info/`、git の設定の変化のほかは検査に出ない。worktree の中でも、git が無視するファイルの変更は一部の設定ファイルしか見ない。
+- 次の細工は見つからない: git の index や `.git` に手を入れて変更を隠すこと、`PATH` の道具や `~/.jq` の差し替え、実行中に設定を変えて元へ戻すこと。
+- 呼び出し元の `GIT_CONFIG_GLOBAL` の設定は使われない。
 - 触ってよい範囲の中のごまかしは機械では見つからない。diff を読むしかない。
 - `--deny` は権限の層の守りで、sandbox ではない。Grok が書いたスクリプトやテストの中から秘密ファイルを読むことは、止まらない見込み (未確認)。秘密の実物を worktree に置かない。
 - `.env.example` も Grok から読めない。要る内容は brief に書く。
