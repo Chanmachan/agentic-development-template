@@ -44,6 +44,7 @@ if (!$pid) {
   $SIG{$_} = "DEFAULT" for qw(TERM INT HUP QUIT);
   setpgrp 0, 0;
   chdir $dir or POSIX::_exit(126);
+  delete @ENV{qw(_ PWD OLDPWD SHLVL)};
   { no warnings; exec { $cmd[0] } @cmd; }
   POSIX::_exit(127);
 }
@@ -86,14 +87,17 @@ $note->($state, $stop) if $stop;
 exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
 '
 
-SNAPSHOT_PL='
+CONTENT_PL='
 use Digest::SHA;
-use File::Find;
-my @rows;
 sub content {
   my $sha = Digest::SHA->new(256);
   return eval { $sha->addfile($_[0], "b"); 1 } ? $sha->hexdigest : "unreadable";
 }
+'
+
+SNAPSHOT_PL="$CONTENT_PL"'
+use File::Find;
+my @rows;
 sub state_of {
   my ($path, $follow) = @_;
   my $link = -l $path ? "link:" . readlink($path) . ":" : "";
@@ -134,6 +138,43 @@ for my $file (@ARGV) {
 my %all = (%{ $side[0] }, %{ $side[1] });
 for (sort keys %all) {
   print "$_\0" if ($side[0]{$_} // "") ne ($side[1]{$_} // "");
+}
+close STDOUT or die;
+'
+
+IGNORES_PL="$CONTENT_PL"'
+my $top = shift;
+local $/ = "\0";
+while (my $name = <STDIN>) {
+  chomp $name;
+  print "$name\0", content("$top/$name"), "\0";
+}
+close STDOUT or die;
+'
+
+HIDDEN_PL="$CONTENT_PL"'
+my ($top, @files) = @ARGV;
+my ($before, $tracked, $rules) = map {
+  open my $fh, "<", $_ or die;
+  local $/;
+  [split /\0/, scalar(<$fh>) // ""];
+} @files;
+my %before = @$before;
+my %hidden;
+while (my ($source, $line, $rule, $name) = splice @$rules, 0, 4) {
+  next if $source =~ m{\A(?:/|\.\./)} || $source !~ m{(?:\A|/)\.gitignore\z};
+  $name =~ s{\A\./}{};
+  $hidden{$source} ||= [];
+  push @{ $hidden{$source} }, $name if $name ne $source;
+}
+for my $source (sort keys %hidden) {
+  next if ($before{$source} // "") eq content("$top/$source");
+  my $folder = substr $source, 0, -length ".gitignore";
+  my $kind = (grep { index($_, $folder) == 0 } @$tracked) ? "out-of-scope" : "hidden-files";
+  my @names = sort @{ $hidden{$source} };
+  my $text = sprintf "%s hides %d file%s from git", $source, scalar @names, @names == 1 ? "" : "s";
+  $text .= ": " . join ", ", grep { defined } @names[0 .. 2] if @names;
+  print "$source\0$kind\0$text\0";
 }
 close STDOUT or die;
 '
@@ -276,7 +317,7 @@ has_rule_characters() {
 }
 
 quiet_git() {
-  env -i "${GROK_ENV[@]}" git --no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+  git --no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
 }
 
 list_hidden() {
@@ -347,6 +388,20 @@ parse_args() {
 
 preflight_path() {
   case ":${PATH:-}:" in *:[!/]*) refuse 1 "PATH has an entry that is not an absolute path" ;; esac
+}
+
+narrow_environment() {
+  local name allowed=()
+  if [ "${GROK_WORKER_NARROWED:-}" = "$$" ]; then
+    unset GROK_WORKER_NARROWED
+    return
+  fi
+  for name in HOME PATH USER LOGNAME TERM LANG TMPDIR SHELL; do
+    [ -n "${!name+set}" ] && allowed+=("$name=${!name}")
+  done
+  [ -z "${XDG_CONFIG_HOME:-}" ] || allowed+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
+  exec env -i ${allowed[@]+"${allowed[@]}"} GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 HOOK_PROFILE=standard \
+    GROK_WORKER_NARROWED="$$" "$BASH" "${BASH_SOURCE[0]}" "$@"
 }
 
 preflight_worktree() {
@@ -449,19 +504,10 @@ build_denies() {
   DENIES+=(--deny 'Bash(gh *)')
 }
 
-build_environment() {
-  local name
-  GROK_ENV=()
-  for name in HOME PATH USER LOGNAME TERM LANG TMPDIR SHELL; do
-    [ -n "${!name+set}" ] && GROK_ENV+=("$name=${!name}")
-  done
-  GROK_ENV+=(GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 HOOK_PROFILE=standard)
-}
-
 preflight_check() {
   local rc=0
   run_limited "the check before the run" "$AUXILIARY_LIMIT" "$OUT/check-before.log" "$OUT/check-before.err" \
-    env -i "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
+    bash -c "$CHECK" || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] ||
     refuse 7 "the check is not green (rc=$rc${STOPPED:+, $STOPPED}), see $OUT/check-before.log and check-before.err"
   require_clean 7
@@ -471,7 +517,7 @@ preflight_inspect() {
   local rc=0 cwd path claude verdict name sources=()
   command -v grok >/dev/null || refuse 8 "grok is not on PATH"
   run_limited "grok inspect" "$AUXILIARY_LIMIT" "$OUT/inspect.json" "$OUT/inspect.err" \
-    env -i "${GROK_ENV[@]}" grok inspect --json || rc=$?
+    grok inspect --json || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] || refuse 8 "grok inspect failed (rc=$rc${STOPPED:+, $STOPPED}), see $OUT/inspect.err"
   cwd="$(jq -er '.cwd | strings' "$OUT/inspect.json" 2>/dev/null)" || refuse 8 "grok inspect gave no readable cwd"
   [ "$(resolve "$cwd")" = "$WT" ] || refuse 8 "grok inspect ran in another directory: $cwd"
@@ -491,7 +537,7 @@ config_file() {
   local path rc=0
   path="$(quiet_git -C "$WT" config --type=path --get "$1")" || rc=$?
   [ "$rc" -le 1 ] || return 1
-  [ "$rc" -eq 0 ] || path="${HOME:-}/.config/git/$2"
+  [ "$rc" -eq 0 ] || path="${XDG_CONFIG_HOME:-${HOME:-}/.config}/git/$2"
   case "$path" in
     '' | /*) printf '%s' "$path" ;;
     *) printf '%s' "$WT/$path" ;;
@@ -512,6 +558,11 @@ snapshot_shared() {
     perl -e "$CONFIG_PL" -- "$WORK/hooks-path.$1" core.excludesFile "$excludes" core.attributesFile "$attributes" \
       >>"$WORK/shared.$1" &&
     quiet_git -C "$WT" stash list --format=%H >"$WORK/stash.$1"
+}
+
+snapshot_ignores() {
+  quiet_git -C "$WT" ls-files --cached --others -z -- ':(glob)**/.gitignore' |
+    perl -e "$IGNORES_PL" -- "$WT" >"$WORK/ignores"
 }
 
 snapshot_tasks() {
@@ -545,7 +596,7 @@ launch() {
   snapshot_tasks before || refuse 6 "the snapshot of tasks/ failed: $TASKS"
   [ "$(quiet_git -C "$WT" symbolic-ref -q HEAD)" = "$BRANCH" ] || refuse 2 "the branch moved away from ${BRANCH#refs/heads/}"
   SECONDS=0
-  run_limited grok "$TIMEOUT" "$OUT/run.jsonl" "$OUT/run.err" env -i "${GROK_ENV[@]}" grok --cwd "$WT" --prompt-file "$BRIEF" \
+  run_limited grok "$TIMEOUT" "$OUT/run.jsonl" "$OUT/run.err" grok --cwd "$WT" --prompt-file "$BRIEF" \
     -m "$MODEL" --max-turns "$MAX_TURNS" --permission-mode acceptEdits --disallowed-tools Agent \
     --output-format streaming-messages-json "${DENIES[@]}" || rc=$?
   DURATION=$SECONDS
@@ -608,6 +659,29 @@ inspect_changes() {
   branch="$(quiet_git -C "$WT" symbolic-ref -q HEAD)"
   [ "$head" = "$START" ] || violation head-moved "$START -> ${head:-unknown}"
   [ "$branch" = "$BRANCH" ] || violation head-moved "$BRANCH -> ${branch:-detached}"
+}
+
+find_hidden() {
+  quiet_git -C "$WT" ls-files --others --ignored --exclude-standard -z >"$WORK/ignored" &&
+    perl -0 -pe 's{\A}{./}' "$WORK/ignored" >"$WORK/ignored.paths" &&
+    { quiet_git -C "$WT" check-ignore -v -z --stdin <"$WORK/ignored.paths" >"$WORK/rules" || [ $? -eq 1 ]; } &&
+    quiet_git -C "$WT" ls-tree -r -z --name-only "$START" >"$WORK/tracked" &&
+    perl -e "$HIDDEN_PL" -- "$WT" "$WORK/ignores" "$WORK/tracked" "$WORK/rules" >"$WORK/hiding"
+}
+
+inspect_hidden() {
+  local source kind text
+  if ! find_hidden; then
+    violation run-failed "the files hidden by .gitignore could not be listed"
+    return
+  fi
+  while IFS= read -r -d '' source && IFS= read -r -d '' kind && IFS= read -r -d '' text; do
+    is_allowed "$source" && continue
+    case "$kind" in
+      out-of-scope) violation "$kind" "$text" ;;
+      *) notice "$kind" "$text" ;;
+    esac
+  done <"$WORK/hiding"
 }
 
 inspect_record() {
@@ -676,6 +750,7 @@ collect_denied() {
 inspect_state() {
   collect_changes
   inspect_changes
+  inspect_hidden
   if ! snapshot_shared after || ! snapshot_tasks after; then
     violation run-failed "the snapshot after the run failed"
     return
@@ -693,7 +768,7 @@ inspect_state() {
 check_again() {
   local rc=0
   run_limited "the check after the run" "$AUXILIARY_LIMIT" "$OUT/check-after.log" "$OUT/check-after.err" \
-    env -i "${GROK_ENV[@]}" bash -c "$CHECK" || rc=$?
+    bash -c "$CHECK" || rc=$?
   [ "$rc" -eq 0 ] && [ -z "$STOPPED" ] ||
     violation check-red "rc=$rc${STOPPED:+, $STOPPED}, see $OUT/check-after.log and check-after.err"
 }
@@ -725,10 +800,9 @@ print_list() {
 
 main() {
   local code=0
-  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
   parse_args "$@"
   preflight_path
-  build_environment
+  narrow_environment "$@"
   SELF_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || refuse 1 "cannot find this script's checkout"
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/grok-worker-work.XXXXXX")" || refuse 5 "cannot create a work directory"
   trap 'rm -rf "$WORK"' EXIT
@@ -740,7 +814,7 @@ main() {
   build_denies
   preflight_check
   START="$(quiet_git -C "$WT" rev-parse HEAD)" || refuse 7 "cannot read HEAD"
-  snapshot_shared before || refuse 7 "the snapshot before the run failed"
+  snapshot_shared before && snapshot_ignores || refuse 7 "the snapshot before the run failed"
   preflight_inspect
 
   launch

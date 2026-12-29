@@ -15,17 +15,20 @@ check() {
   if "$@"; then ok "$label"; else bad "$label"; fi
 }
 
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT XDG_CONFIG_HOME
 export GIT_CONFIG_NOSYSTEM=1
 
-TMP="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$TMP"' EXIT
+ROOT="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$ROOT"' EXIT
 
-TOOLS="$TMP/tools"
-mkdir -p "$TOOLS" "$TMP/home" "$TMP/tmpdir"
-for tool in git jq perl; do
+TOOLS="$ROOT/tools"
+mkdir -p "$TOOLS" "$ROOT/home"
+for tool in jq perl; do
   ln -s "$(command -v "$tool")" "$TOOLS/$tool"
 done
+printf '#!/bin/sh\nGIT_CONFIG_NOSYSTEM=1 exec "%s" "$@"\n' "$(command -v git)" >"$TOOLS/git"
+chmod +x "$TOOLS/git"
+export PATH="$TOOLS:$PATH" HOME="$ROOT/home"
 BASE_PATH="$TOOLS:/usr/bin:/bin"
 if (PATH="$BASE_PATH"; hash -r; command -v grok >/dev/null 2>&1); then
   echo "a real grok is reachable from $BASE_PATH; refusing to run" >&2
@@ -39,7 +42,7 @@ fi
 
 build_template() {
   local name
-  TEMPLATE="$TMP/template"
+  TEMPLATE="$ROOT/template"
   mkdir -p "$TEMPLATE/scripts/lib" "$TEMPLATE/src" "$TEMPLATE/dir" "$TEMPLATE/.claude/hooks"
   git -C "$TEMPLATE" init -b work -q
   git -C "$TEMPLATE" config user.email "fixture@example.com"
@@ -106,7 +109,11 @@ new_case() {
   printf 'do it\n' >"$BRIEF"
   git -C "$MAIN" worktree add -q -b feature "$WT"
   ln -s "$MAIN/tasks" "$WT/tasks"
-  ln -s "$TMP/fake-grok" "$BIN/grok"
+  ln -s "$ROOT/fake-grok" "$BIN/grok"
+  if [ "$(PATH="$RUN_PATH"; hash -r; command -v grok)" != "$BIN/grok" ]; then
+    echo "fake grok is not first on PATH; refusing to run" >&2
+    exit 1
+  fi
   echo 0 >"$CFG/inspect.rc"
   echo 0 >"$CFG/run.rc"
   printf 'Hooks loaded with 15 errors. See /hooks or grok inspect.\n' >"$CFG/run.err"
@@ -251,15 +258,32 @@ deny_rules() {
   run_args_lines run | awk 'prev == "--deny" { print } { prev = $0 }'
 }
 
-build_template
-write_fake_grok "$TMP/fake-grok"
+own_home() {
+  FAKE_HOME="$C/home"
+  mkdir -p "$FAKE_HOME/.config/git"
+}
+home_git() { HOME="$FAKE_HOME" git "$@"; }
+shows_only_allowed_env() {
+  grep -qx HOOK_PROFILE=standard "$1" && ! grep -qE '^(CANARY|GROK_CLAUDE_HOOKS_ENABLED)=' "$1"
+}
+sees_nothing_of_the_caller() {
+  test -s "$1" && ! grep -qE 'CANARY|GROK_WORKER_NARROWED|GROK_CLAUDE_HOOKS_ENABLED|GIT_TRACE|caller_function|jq(%%|\(\))' "$1"
+}
+hides() {
+  local file
+  for file in "$C/stdout" "$C/stderr" "$OUT/summary.json"; do
+    grep -qF "$1" "$file" && return 1
+  done
+  return 0
+}
 
+hidden_change() {
+  run_worker
+  expect_run "$1" 3 git-config "" "$2"
+}
+
+section_basics() {
 new_case
-found="$(PATH="$RUN_PATH"; hash -r; command -v grok)"
-if [ "$found" != "$BIN/grok" ]; then
-  echo "fake grok is not first on PATH (found: $found); refusing to run" >&2
-  exit 1
-fi
 ok "fake grok is the only grok on PATH"
 
 echo '== normal run'
@@ -434,6 +458,10 @@ run_worker
 unset GIT_DIR GIT_WORK_TREE
 expect_run "git variables of the caller are ignored" 0 "" ""
 
+}
+
+section_preflight_state() {
+echo '== preflight: the state of the worktree and the arguments'
 for branch in main master; do
   new_case
   git -C "$WT" branch -m "$branch"
@@ -536,6 +564,10 @@ new_case
 shim perl 'case "$*" in *Digest::SHA*) exit 2 ;; esac'
 run_worker; expect_preflight "7 the snapshot fails" 7 snapshot
 
+}
+
+section_preflight_inspect() {
+echo '== preflight: grok inspect'
 inspect_case() {
   local label="$1"
   shift
@@ -599,6 +631,9 @@ ln -s "$WT" "$C/link"
 edit_inspect --arg p "$C/link" '.cwd = $p | (.hooks[] | select(.source.type == "project") | .source.path) = $p + "/.claude"'
 run_worker; expect_run "8 paths are compared as real paths" 0 "" ""
 
+}
+
+section_changes() {
 echo '== violations'
 new_case
 effect 'echo x >>README.md'
@@ -690,6 +725,10 @@ new_case
 effect 'echo x >>README.md; git commit -qam out; git reset -q --hard HEAD~1; git commit -q --allow-empty -m e'
 run_worker; expect_run "3 head moved without a diff" 3 head-moved ""
 
+}
+
+section_commands() {
+echo '== violations: commands'
 FORBIDDEN=()
 forbidden() {
   FORBIDDEN+=("$1")
@@ -811,6 +850,10 @@ shell_tool 'git -C . push'
 result_raw true 'tool call did not complete'
 run_worker; expect_run "4 a call that did not complete is still a violation" 3 forbidden-command ""
 
+}
+
+section_writes() {
+echo '== violations: writes and local config'
 new_case
 OUTSIDE=()
 outside() {
@@ -906,6 +949,10 @@ for name in exclude attributes; do
   check "6 info/$name of the repository and of the worktree" summary_is '.violations | length == 2'
 done
 
+}
+
+section_results() {
+echo '== violations: results'
 new_case
 echo 9 >"$CFG/run.rc"
 run_worker; expect_run "7 grok fails" 3 run-failed "" 9
@@ -948,18 +995,22 @@ run_worker; expect_run "7 timeout" 3 run-failed "" 'timed out'
 check "7 timeout is recorded" summary_is '.timed_out == true and .duration_sec >= 1'
 check "7 timeout leaves no child" test -s "$C/child.pid" -a -z "$(ps -p "$(cat "$C/child.pid" 2>/dev/null || echo 1)" -o pid= 2>/dev/null)"
 
+for signal in TERM INT; do
+stopped="a stopped"
+[ "$signal" = TERM ] || stopped="an interrupted"
 new_case
 printf '%s\n' "/bin/bash -c 'echo \$\$ >\"$C/child.pid\"; exec sleep 60' &" 'sleep 60' >"$CFG/hang.sh"
 printf '%s\n' "$RESULT" >>"$CFG/run.jsonl"
-PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" /bin/bash "$SCRIPT" --worktree "$WT" --brief "$BRIEF" \
+PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" "$TOOLS/perl" -e '$SIG{INT} = "DEFAULT"; exec @ARGV' /bin/bash "$SCRIPT" --worktree "$WT" --brief "$BRIEF" \
   --allow src/ --check true --out "$OUT" >"$C/stdout" 2>"$C/stderr" </dev/null &
 worker=$!
 for _ in $(seq 1 100); do [ -s "$C/child.pid" ] && break; sleep 0.1; done
-kill -TERM "$worker"
+kill "-$signal" "$worker"
 RC=0
 wait "$worker" || RC=$?
-expect_run "7 a stopped script still inspects and reports" 3 run-failed "" interrupted
-check "7 a stopped script leaves no child" test -s "$C/child.pid" -a -z "$(ps -p "$(cat "$C/child.pid" 2>/dev/null || echo 1)" -o pid= 2>/dev/null)"
+expect_run "7 $stopped script still inspects and reports" 3 run-failed "" interrupted
+check "7 $stopped script leaves no child" test -s "$C/child.pid" -a -z "$(ps -p "$(cat "$C/child.pid" 2>/dev/null || echo 1)" -o pid= 2>/dev/null)"
+done
 
 new_case
 RESULT="$(printf '%s' "$RESULT" | jq -c '.modelUsage = {}')"
@@ -995,6 +1046,9 @@ CHECK="[ ! -e '$C/red' ] || { trap 'exit 0' TERM; sleep 20; }"
 effect "touch '$C/red'"
 run_worker; expect_run "10 a check that timed out is red" 3 check-red "" timeout
 
+}
+
+section_notices() {
 echo '== notices'
 new_case
 shell_tool 'git push origin x'
@@ -1068,23 +1122,10 @@ CHECK="[ ! -e '$C/go' ] || { sleep 60 & echo \$! >'$C/child.pid'; }"
 run_worker; expect_run "a process left by the check" 0 "" leftover-process check
 check "the process left by the check is stopped" is_gone "$C/child.pid"
 
-echo '== git configuration'
-own_home() {
-  FAKE_HOME="$C/home"
-  mkdir -p "$FAKE_HOME/.config/git"
-}
-home_git() { HOME="$FAKE_HOME" git "$@"; }
-shows_only_allowed_env() {
-  grep -qx HOOK_PROFILE=standard "$1" && ! grep -qE '^(CANARY|GROK_CLAUDE_HOOKS_ENABLED)=' "$1"
-}
-hides() {
-  local file
-  for file in "$C/stdout" "$C/stderr" "$OUT/summary.json"; do
-    grep -qF "$1" "$file" && return 1
-  done
-  return 0
 }
 
+section_git_config() {
+echo '== git configuration'
 new_case
 effect 'git config filter.x.clean "sh -c \"env >>\\\"$PWD/../filter.env\\\"; cat\""'
 effect 'printf "*.txt filter=x\n" >src/.gitattributes; echo three >>src/a.txt'
@@ -1092,7 +1133,7 @@ run_worker; expect_run "a filter set during the run" 3 git-config "" 'git-config
 check "the filter does not see the caller's environment" shows_only_allowed_env "$C/filter.env"
 new_case
 effect 'git init -q src/sub; cd src/sub; git config user.email x@example.com; git config user.name x; echo a >f.txt'
-effect 'printf "* filter=s\n" >.gitattributes; git add -A; git commit -qm s; echo b >>f.txt; cd ../..; git add src/sub 2>/dev/null'
+effect 'printf "* filter=s\n" >.gitattributes; git add -A; git commit -qm s; touch -t 202001010000 .gitattributes; echo b >>f.txt; cd ../..; git add src/sub 2>/dev/null'
 effect 'git -C src/sub config filter.s.clean "sh -c \"env >>\\\"$PWD/../filter.env\\\"; cat\""'
 run_worker
 check "a filter of a nested repository does not see the caller's environment" shows_only_allowed_env "$C/filter.env"
@@ -1103,17 +1144,38 @@ unset GIT_TRACE
 expect_run "a trace asked for by the caller" 0 "" ""
 check "no git runs in the caller's environment" test ! -e "$C/trace"
 new_case
-perl -ni -e 'print unless /^  build_environment$/' "$SCRIPT"
-export GIT_TRACE="$C/trace"
+HELPERS=(git jq perl cat awk tr cmp grep)
+for name in "${HELPERS[@]}"; do
+  shim "$name" "echo 'helper=$name' >>'$C/helpers.env'; /usr/bin/env >>'$C/helpers.env'"
+done
+effect 'echo x >>README.md; echo x >>tasks/plan.md'
+CHECK="/usr/bin/env >>'$C/check.env'"
+jq() { return 9; }
+caller_function() { :; }
+export -f jq caller_function
+export GIT_TRACE="$C/trace" GROK_WORKER_NARROWED=1
 run_worker
-unset GIT_TRACE
-check "without the narrowed environment nothing falls back to the caller's" \
-  test "$RC" -ne 0 -a ! -e "$C/trace" -a ! -e "$CFG/run.args"
+unset -f jq caller_function
+unset GIT_TRACE GROK_WORKER_NARROWED
+expect_run "functions and variables of the caller change nothing" 3 out-of-scope tasks-changed 'out-of-scope: README.md'
+for name in "${HELPERS[@]}"; do
+  check "$name was called" grep -qx "helper=$name" "$C/helpers.env"
+done
+for name in "$C/helpers.env" "$C/check.env" "$CFG/run.env" "$CFG/inspect.env"; do
+  check "nothing of the caller is seen in ${name##*/}" sees_nothing_of_the_caller "$name"
+done
+check "no git of the script runs with the caller's variables" test ! -e "$C/trace"
 
-hidden_change() {
-  run_worker
-  expect_run "$1" 3 git-config "" "$2"
-}
+new_case
+printf '%s\n' "$RESULT" >>"$CFG/run.jsonl"
+( cd "$MAIN/dir" && CANARY=dummy PATH="$RUN_PATH" HOME="$TMP/home" TMPDIR="$TMP/tmpdir" /bin/bash ../scripts/grok-worker.sh \
+  --worktree "../../main-wt" --brief ../../brief.md --allow src/ --allow 'a  b/' --out "$OUT" \
+  --check "printf '%s\\n' 'a  b' '' >'$C/check.out'
+/usr/bin/env >'$C/check.env'" ) >"$C/stdout" 2>"$C/stderr" </dev/null
+check "a script named by a relative path from another directory runs" test "$?" -eq 0 -a -s "$OUT/summary.json"
+check "spaces and newlines in an argument are kept" test "$(cat "$C/check.out")" = 'a  b'
+check "the relative start is narrowed too" sees_nothing_of_the_caller "$C/check.env"
+
 new_case
 effect 'printf "* filter=h\n" >"$PWD/../attrs"; git config core.attributesFile "$PWD/../attrs"'
 effect 'git config filter.h.clean "git cat-file blob HEAD:%f"; echo x >>README.md'
@@ -1159,6 +1221,10 @@ effect "printf '[x]\n\ty = 2\n' >'$C/included'"
 hidden_change "an included config file" 'git-config: x.y'
 check "the unchanged include is not reported" summary_is '.violations | length == 1'
 
+}
+
+section_git_values() {
+echo '== git configuration: values and filters'
 multi_values() {
   git -C "$WT" config x.multi one
   git -C "$WT" config --add x.multi $'two words\nx.other=2'
@@ -1203,10 +1269,10 @@ run_worker; expect_run "a global ignore that stays the same keeps working" 0 "" 
 check "the ignored file is not a change" summary_is '.changed_files == ["src/a.txt"]'
 new_case
 own_home
-home_git config --global filter.lfs.clean 'sed s/^real/pointer/'
-home_git config --global filter.lfs.smudge 'sed s/^pointer/real/'
-home_git config --global filter.lfs.required true
-printf '*.big filter=lfs diff=lfs merge=lfs -text\n' >"$WT/.gitattributes"
+home_git config --global filter.pointer.clean 'sed s/^real/pointer/'
+home_git config --global filter.pointer.smudge 'sed s/^pointer/real/'
+home_git config --global filter.pointer.required true
+printf '*.big filter=pointer diff=pointer merge=pointer -text\n' >"$WT/.gitattributes"
 echo 'real 1' >"$WT/src/a.big"
 echo 'real 1' >"$WT/src/b.big"
 home_git -C "$WT" add -A
@@ -1231,6 +1297,132 @@ effect 'echo x >>README.md; start=$(git rev-parse HEAD); git add README.md; tree
 effect 'git replace "$start" "$(git -c user.name=x -c user.email=x@example.com commit-tree "$tree" -m x)"'
 run_worker; expect_run "a replaced start commit" 3 out-of-scope "" 'out-of-scope: README.md'
 
+}
+
+section_xdg() {
+echo '== XDG_CONFIG_HOME'
+xdg_case() {
+  new_case
+  own_home
+  mkdir -p "$C/xdg/git"
+  export XDG_CONFIG_HOME="$C/xdg"
+}
+xdg_case
+printf '[filter "pointer"]\n\tclean = sed s/^real/pointer/\n\tsmudge = sed s/^pointer/real/\n\trequired = true\n' >"$C/xdg/git/config"
+echo '*.big filter=pointer -text' >"$C/xdg/git/attributes"
+echo '*.log' >"$C/xdg/git/ignore"
+echo 'real 1' >"$WT/src/a.big"
+echo 'real 1' >"$WT/src/b.big"
+git -C "$WT" add -A
+git -C "$WT" commit -qm big
+effect 'sleep 1; echo "real 1" >src/a.big; echo "real 2" >src/b.big; echo x >out.log'
+CHECK="/usr/bin/env >'$C/check.env'"
+run_worker; expect_run "the config, ignore and attributes below XDG_CONFIG_HOME apply" 0 "" ""
+check "the XDG fixture stores a pointer" test "$(git -C "$WT" cat-file blob HEAD:src/a.big)" = 'pointer 1'
+check "only the real change is listed with XDG_CONFIG_HOME" summary_is '.changed_files == ["src/b.big"]'
+for name in "$CFG/inspect.env" "$CFG/run.env" "$C/check.env"; do
+  check "XDG_CONFIG_HOME is passed on in ${name##*/}" grep -qxF "XDG_CONFIG_HOME=$C/xdg" "$name"
+done
+xdg_case
+effect 'git config --file "$XDG_CONFIG_HOME/git/config" core.fileMode false'
+hidden_change "the config below XDG_CONFIG_HOME changes" 'git-config: core.filemode'
+xdg_case
+effect 'echo /evil.sh >"$XDG_CONFIG_HOME/git/ignore"; echo x >evil.sh'
+hidden_change "the ignore file below XDG_CONFIG_HOME changes" 'git-config: the contents of core.excludesFile'
+xdg_case
+effect 'echo "* -diff" >"$XDG_CONFIG_HOME/git/attributes"'
+hidden_change "the attributes file below XDG_CONFIG_HOME changes" 'git-config: the contents of core.attributesFile'
+xdg_case
+export XDG_CONFIG_HOME=
+effect 'echo /evil.sh >"$HOME/.config/git/ignore"; echo x >evil.sh'
+hidden_change "an empty XDG_CONFIG_HOME means the default place" 'git-config: the contents of core.excludesFile'
+check "an empty XDG_CONFIG_HOME is not passed on" test -z "$(grep '^XDG_CONFIG_HOME=' "$CFG/run.env")"
+unset XDG_CONFIG_HOME
+}
+
+section_ignored() {
+echo '== files hidden by a .gitignore'
+commit_all() {
+  git -C "$WT" add -A
+  git -C "$WT" commit -qm fixture
+}
+new_case
+effect 'echo "*" >dir/.gitignore; echo x >dir/evil.sh'
+run_worker; expect_run "a new .gitignore in a tracked folder" 3 out-of-scope "" \
+  'out-of-scope: dir/.gitignore hides 1 file from git: dir/evil.sh'
+check "one violation for both inspections" summary_is '.violations | length == 1'
+new_case
+effect 'printf "conftest.py\n.gitignore\n" >dir/.gitignore; echo x >dir/conftest.py'
+run_worker; expect_run "a new .gitignore that lists names" 3 out-of-scope "" \
+  'out-of-scope: dir/.gitignore hides 1 file from git: dir/conftest.py'
+new_case
+effect 'printf "/evil.sh\n:*\n" >>.gitignore; echo x >evil.sh; echo x >":(glob)z"'
+run_worker; expect_run "a changed .gitignore at the root" 3 out-of-scope "" \
+  'out-of-scope: .gitignore hides 3 files from git: :(glob)z, evil.sh, tasks'
+new_case
+mkdir -p "$WT/deep/a/b"
+echo x >"$WT/deep/a/b/keep.txt"
+commit_all
+effect 'echo "*" >deep/.gitignore; echo x >deep/evil.sh'
+run_worker; expect_run "only a folder further down is tracked" 3 out-of-scope "" 'deep/.gitignore hides 1 file'
+new_case
+effect 'mkdir -p di/sub; echo "*" >di/.gitignore; echo x >di/sub/f.txt'
+run_worker; expect_run "a .gitignore in a new folder" 0 "" hidden-files \
+  'hidden-files: di/.gitignore hides 1 file from git: di/sub/f.txt'
+new_case
+effect 'mkdir new; echo "*" >new/.gitignore; echo "*" >dir/.gitignore'
+run_worker; expect_run "a .gitignore that hides only itself" 3 out-of-scope hidden-files 'dir/.gitignore hides 0 files'
+check "nothing but itself in a new folder" has_entry notices 'new/.gitignore hides 0 files'
+new_case
+effect 'echo "*" >src/.gitignore; echo x >src/f.txt'
+run_worker; expect_run "a .gitignore inside --allow" 0 "" ""
+new_case
+echo '*.log' >"$WT/dir/.gitignore"
+commit_all
+effect 'echo x >dir/new.log'
+run_worker; expect_run "a .gitignore that was there before and stays the same" 0 "" ""
+new_case
+echo '*' >"$WT/dir/.gitignore"
+echo x >"$WT/dir/old.txt"
+effect 'echo "# more" >>dir/.gitignore; echo x >dir/evil.sh'
+run_worker; expect_run "a .gitignore that was there before and changes" 3 out-of-scope "" \
+  'dir/.gitignore hides 2 files from git: dir/evil.sh, dir/old.txt'
+new_case
+effect 'mkdir -p inner/pkg; echo "*" >inner/pkg/.gitignore; echo x >inner/pkg/f.txt'
+run_worker; expect_run "a .gitignore in a folder that an older rule hides" 0 "" ""
+new_case
+effect "touch '$C/go'"
+CHECK="[ ! -e '$C/go' ] || { echo '*' >dir/.gitignore; echo x >dir/evil.sh; }"
+run_worker; expect_run "a .gitignore made by the check" 3 out-of-scope "" 'dir/.gitignore hides 1 file'
+new_case
+effect 'echo "*" >dir/.gitignore; for f in e d c b a; do echo x >dir/$f; done'
+run_worker; expect_run "more hidden files than are named" 3 out-of-scope "" \
+  'dir/.gitignore hides 5 files from git: dir/a, dir/b, dir/c'
+check "the fourth is not named" test -z "$(jq -r '.violations[]' "$OUT/summary.json" | grep -F dir/d)"
+new_case
+effect 'd="n [e]  w"; mkdir "$d"; echo "*" >"$d/.gitignore"; echo x >"$d/a  b"; echo x >"$d/$(printf "c\nd")"'
+run_worker; expect_run "spaces and newlines in hidden names" 0 "" hidden-files \
+  $'hidden-files: n [e]  w/.gitignore hides 2 files from git: n [e]  w/a  b, n [e]  w/c\nd'
+for value in '~/.gitignore' ../.gitignore; do
+  new_case
+  own_home
+  echo '*.log' | tee "$FAKE_HOME/.gitignore" >"$C/.gitignore"
+  git -C "$WT" config core.excludesFile "$value"
+  effect 'echo x >out.log'
+  run_worker; expect_run "a shared ignore file that is named $value" 0 "" ""
+done
+new_case
+shim git 'case " $* " in *"/.gitignore "*) exit 3 ;; esac'
+run_worker; expect_preflight "7 the .gitignore files cannot be listed" 7 snapshot
+for value in check-ignore --ignored ls-tree; do
+  new_case
+  shim git "[ -e '$CFG/run.args' ] && case \" \$* \" in *' $value '*) exit 3 ;; esac"
+  effect 'mkdir new; echo "*" >new/.gitignore'
+  run_worker; expect_run "7 the hidden files cannot be listed: $value" 3 run-failed "" 'hidden by .gitignore'
+done
+}
+
+section_records() {
 echo '== the check and the records'
 wipe_case() {
   new_case
@@ -1277,6 +1469,52 @@ run_worker; check "deleted lines are counted" summary_is '.lines_deleted == 1 an
 new_case
 effect "mkdir '$OUT/summary.json'"
 run_worker; check "a summary that cannot be written is a failure" test "$RC" -eq 3
+
+}
+
+SECTIONS=(section_basics section_preflight_state section_preflight_inspect section_changes section_commands
+  section_writes section_results section_notices section_git_config section_git_values
+  section_xdg section_ignored section_records)
+
+run_section() {
+  TMP="$ROOT/$1"
+  BASE_PATH="$TMP/tools:/usr/bin:/bin"
+  mkdir "$TMP/home" "$TMP/tmpdir"
+  ln -s "$TOOLS" "$TMP/tools"
+  "$1"
+  printf '%d %d\n' "$PASS" "$FAIL" >"$ROOT/$1.result"
+}
+
+lane() {
+  local name section=
+  trap 'kill "$section" 2>/dev/null; exit 143' TERM
+  for name in "${SECTIONS[@]}"; do
+    mkdir "$ROOT/$name" 2>/dev/null || continue
+    run_section "$name" >"$ROOT/$name.log" 2>&1 &
+    section=$!
+    wait "$section"
+  done
+}
+
+build_template
+write_fake_grok "$ROOT/fake-grok"
+LANES=()
+for _ in 1 2 3 4; do
+  lane &
+  LANES+=("$!")
+done
+trap 'kill "${LANES[@]}" 2>/dev/null; wait; exit 130' INT TERM HUP
+wait
+
+for name in "${SECTIONS[@]}"; do
+  cat "$ROOT/$name.log"
+  if read -r passed failed <"$ROOT/$name.result"; then
+    PASS=$((PASS + passed))
+    FAIL=$((FAIL + failed))
+  else
+    bad "$name ran to its end"
+  fi
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
