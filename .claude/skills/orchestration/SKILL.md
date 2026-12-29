@@ -113,6 +113,8 @@ bash scripts/grok-worker.sh \
 - 本物の Grok は macOS でしか動かしておらず、Linux では確かめていない。
 - シェルやスクリプトからの worktree の外への書き込みは、`tasks/` と、共有の git の stash・hooks・`info/`、git の設定の変化のほかは検査に出ない。worktree の中でも、git が無視するファイルの変更は一部の設定ファイルしか見ない。
 - 次の細工は見つからない: git の index や `.git` に手を入れて変更を隠すこと、`PATH` の道具や `~/.jq` の差し替え、実行中に設定を変えて元へ戻すこと。
+- submodule の中で `.gitignore` に隠したファイルは見つからない。
+- `--allow` に `.gitignore` を名指しすると、それが隠した範囲外のファイルは報告しない。`.gitignore` の diff を読む。
 - 呼び出し元の `GIT_CONFIG_GLOBAL` の設定は使われない。
 - 触ってよい範囲の中のごまかしは機械では見つからない。diff を読むしかない。
 - `--deny` は権限の層の守りで、sandbox ではない。Grok が書いたスクリプトやテストの中から秘密ファイルを読むことは、止まらない見込み (未確認)。秘密の実物を worktree に置かない。
