@@ -1422,6 +1422,34 @@ for value in check-ignore --ignored ls-tree; do
 done
 }
 
+section_submodules() {
+echo '== submodules'
+submodule_case() {
+  new_case
+  git init -q "$C/up"
+  echo f >"$C/up/f.txt"
+  echo '*.o' >"$C/up/.gitignore"
+  git -C "$C/up" add -A
+  git -C "$C/up" -c user.name=x -c user.email=x@example.com commit -qm up
+  git -C "$WT" -c protocol.file.allow=always submodule --quiet add "$C/up" dir/sub
+  [ -z "$1" ] || git -C "$WT" config -f .gitmodules submodule.dir/sub.ignore "$1"
+  git -C "$WT" add -A
+  git -C "$WT" commit -qm sub
+}
+for value in '' all; do
+  submodule_case "$value"
+  effect 'echo x >dir/sub/evil.sh'
+  run_worker; expect_run "a new file in a submodule [ignore=$value]" 3 out-of-scope "" 'out-of-scope: dir/sub'
+  submodule_case "$value"
+  effect 'echo x >dir/sub/a.o; echo x >>src/a.txt'
+  run_worker; expect_run "a file that the submodule ignores [ignore=$value]" 0 "" ""
+  check "only the change outside the submodule is listed [ignore=$value]" summary_is '.changed_files == ["src/a.txt"]'
+  submodule_case "$value"
+  echo x >"$WT/dir/sub/left.txt"
+  run_worker; expect_preflight "3 an untracked file in a submodule [ignore=$value]" 3 dir/sub
+done
+}
+
 section_records() {
 echo '== the check and the records'
 wipe_case() {
@@ -1474,7 +1502,7 @@ run_worker; check "a summary that cannot be written is a failure" test "$RC" -eq
 
 SECTIONS=(section_basics section_preflight_state section_preflight_inspect section_changes section_commands
   section_writes section_results section_notices section_git_config section_git_values
-  section_xdg section_ignored section_records)
+  section_xdg section_ignored section_submodules section_records)
 
 run_section() {
   TMP="$ROOT/$1"

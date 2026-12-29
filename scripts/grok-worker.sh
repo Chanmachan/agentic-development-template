@@ -327,7 +327,7 @@ list_hidden() {
 
 require_clean() {
   local state
-  state="$(quiet_git -C "$WT" status --porcelain --untracked-files=all)" || refuse "$1" "git status failed"
+  state="$(quiet_git -C "$WT" status --porcelain --untracked-files=all --ignore-submodules=none)" || refuse "$1" "git status failed"
   [ -z "$state" ] || refuse "$1" "the worktree is not clean: $(printf '%s' "$state" | head -3 | tr '\n' ' ')"
   list_hidden || refuse "$1" "git ls-files failed"
   [ ! -s "$WORK/hidden" ] ||
@@ -617,7 +617,7 @@ is_allowed() {
 
 collect_changes() {
   {
-    quiet_git -C "$WT" diff --name-only --no-renames -z "$START" -- &&
+    quiet_git -C "$WT" diff --name-only --no-renames --ignore-submodules=none -z "$START" -- &&
       quiet_git -C "$WT" diff --cached --name-only --no-renames -z "$START" -- &&
       quiet_git -C "$WT" diff --name-only --no-renames -z "$START" HEAD -- &&
       quiet_git -C "$WT" ls-files --others --exclude-standard -z
