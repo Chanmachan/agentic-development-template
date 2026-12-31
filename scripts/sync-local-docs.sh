@@ -32,11 +32,7 @@ DST="$(git rev-parse --show-toplevel)"
 
 # 分岐元（main チェックアウト）= 共有 .git ディレクトリの親
 COMMON_DIR="$(git rev-parse --git-common-dir)"
-case "$COMMON_DIR" in
-  /*) ;;                          # 既に絶対パス
-  *) COMMON_DIR="$DST/$COMMON_DIR" ;;
-esac
-SRC="$(cd "$COMMON_DIR/.." && pwd)"
+SRC="$(cd -P "$COMMON_DIR/.." && pwd -P)"
 
 if [ "$SRC" = "$DST" ]; then
   echo "ここは分岐元（main チェックアウト）です。同期は不要なので終了します。"
