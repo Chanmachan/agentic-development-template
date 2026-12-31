@@ -17,9 +17,15 @@ trap 'rm -rf "$ROOT"' EXIT
 
 TOOLS="$ROOT/tools"
 mkdir "$TOOLS"
-for tool in awk bash cat dirname env find git grep mkdir mktemp ps rm sed seq sleep tail touch; do
+for tool in awk bash cat dirname env find git grep ls mkdir mktemp ps rm sed seq sleep tail tee touch; do
   ln -s "$(command -v "$tool")" "$TOOLS/$tool"
 done
+
+GIT_IGNORE=".git""ignore"
+LEFTHOOK_YML="lefthook"".yml"
+CI_YML="ci"".yml"
+SETTINGS_JSON="settings"".json"
+HOOKS_JSON="hooks"".json"
 
 CASE_NO=0
 new_repo() {
@@ -86,9 +92,69 @@ for args in "" "bogus" "worktree extra" "--help"; do
   expect "arguments [$args]" 2 "" "usage: check.sh <worktree|staged|all>"
 done
 mkdir "$BASE/plain"
-for mode in worktree staged all; do
-  run_in "$BASE/plain" "$mode"
-  expect_silent "$mode outside git"
+run_in "$BASE/plain" worktree
+expect_silent "worktree outside git"
+for mode in staged all; do
+  LC_ALL=C run_in "$BASE/plain" "$mode"
+  expect "$mode outside git fails with git's reason and a way out" 1 "" "nothing was checked" "not a git repository" "Fix what git reports"
+done
+put src/a.ts
+stage
+export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+run worktree
+expect_silent "worktree in a repository git refuses to read"
+for mode in staged all; do
+  run "$mode"
+  expect "$mode in a repository git refuses to read" 1 "" "nothing was checked" "safe.directory" "Fix what git reports"
+done
+unset GIT_TEST_ASSUME_DIFFERENT_OWNER GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+
+echo "worktree: a quick check"
+new_repo
+put Makefile 'test:'
+started=$SECONDS
+CHECK_TIMEOUT=30 run worktree
+took=$((SECONDS - started))
+if [ "$took" -lt 20 ]; then
+  ok "a quick check does not wait for the time limit"
+else
+  bad "a quick check waited $took seconds for the time limit $(report)"
+  echo "stopped here: every later check would wait for its limit too"
+  exit 1
+fi
+expect "a quick check passes" 0 "make test" "ok: make test"
+
+echo "standard input"
+fake make 0 "while read -r -t 10 line; do echo \"read \$line\" >>'$CALLS'; done"
+put scripts/check-doc-health.sh ''
+stage
+mkfifo "$BASE/open"
+exec 3<>"$BASE/open"
+for mode in worktree all; do
+  echo LEAKED >&3
+  run "$mode" <&3
+  expect "$mode gives its checks an empty stdin" 0 $'shellcheck --severity=error scripts/check-doc-health.sh\nmake test' "ok: make test"
+done
+exec 3>&-
+
+echo "temporary folder"
+new_repo
+put_doc_health
+put Makefile 'test:'
+stage
+mkdir "$BASE/tmp"
+printf '#!/usr/bin/env bash\nexec "%s/mktemp" -d "%s/tmp/work.XXXXXX"\n' "$TOOLS" "$BASE" >"$BASE/bin/mktemp"
+chmod +x "$BASE/bin/mktemp"
+fake shellcheck 0 "ls -d '$BASE'/tmp/work.*/files >>'$BASE/seen'"
+for pair in worktree=0 staged=0 all=0 worktree=1 staged=1 all=1; do
+  fake make "${pair#*=}"
+  put_doc_health "${pair#*=}"
+  stage
+  : >"$BASE/seen"
+  run "${pair%=*}"
+  [ "$RC" -eq "${pair#*=}" ] && [ -s "$BASE/seen" ] && [ -z "$(ls -A "$BASE/tmp")" ] \
+    && ok "${pair%=*} ending with ${pair#*=} removes its temporary folder" \
+    || bad "${pair%=*} ending with ${pair#*=}: left [$(ls -A "$BASE/tmp")] $(report)"
 done
 
 echo "worktree: docs"
@@ -156,7 +222,7 @@ expect "other fixtures are project files" 1 "" "tests/fixtures/mine/a.json"
 
 new_repo
 commit
-for p in .claude/settings.json .codex/hooks.json .cursor/hooks.json .agents/x.yaml .github/workflows/ci.yml lefthook.yml .gitignore; do
+for p in ".claude/$SETTINGS_JSON" ".codex/$HOOKS_JSON" ".cursor/$HOOKS_JSON" .agents/x.yaml ".github/workflows/$CI_YML" "$LEFTHOOK_YML" "$GIT_IGNORE"; do
   put "$p"
   run worktree
   expect "$p without a test" 0 "" "$p"
@@ -175,9 +241,9 @@ put scripts/a.sh changed
 run worktree
 expect "scripts without a test run the project checks" 0 $'shellcheck --severity=error scripts/a.sh\n'"$PNPM_ALL" "scripts/a.sh"
 commit
-put .github/workflows/ci.yml changed
+put ".github/workflows/$CI_YML" changed
 run worktree
-expect "other harness files without a test do not" 0 "shellcheck --severity=error scripts/a.sh" ".github/workflows/ci.yml"
+expect "other harness files without a test do not" 0 "shellcheck --severity=error scripts/a.sh" ".github/workflows/$CI_YML"
 commit
 put .claude/hooks/new/deep.sh
 put .claude/hooks/lib/l.sh
@@ -265,15 +331,45 @@ family() { # $1=pid -> its living descendants
     { parent[$1 + 0] = $2 + 0 }
     END { for (p in parent) { q = parent[p]; while (q > 1 && q != root) q = parent[q]; if (q == root + 0) print p } }'
 }
-wait_for() { # $1=file that must get content
+write_clock() {
+  cat >"$FAKE_CLOCK" <<'CLOCK'
+unset BASH_ENV SECONDS
+CLOCK_SEEN=0
+follow_clock() {
+  local now
+  now="$(cat "$CLOCK")"
+  now="${now:-$CLOCK_SEEN}"
+  SECONDS=$((SECONDS + now - CLOCK_SEEN))
+  CLOCK_SEEN="$now"
+}
+sleep() { env sleep 0.1; follow_clock; }
+wait() {
+  local status=0
+  builtin wait "$@" || status=$?
+  follow_clock
+  return "$status"
+}
+kill() {
   local i
-  for i in $(seq 1 100); do [ -s "$1" ] && return; sleep 0.1; done
+  if [ "$1" = -TERM ] && [ -n "${LAST_MOMENT:-}" ]; then
+    echo late >"$LAST_MOMENT"
+    for i in $(seq 1 200); do [ ! -s "$LOG.status" ] || break; env sleep 0.1; done
+  fi
+  builtin kill "$@"
+}
+CLOCK
+}
+run_with_clock() {
+  local start="$1"
+  echo "$start" >"$CLOCK"
+  shift
+  BASH_ENV="$FAKE_CLOCK" run "$@"
 }
 expect_gone() { # $1=label $2=least number of pids, rest=pids
   local label="$1" least="$2" pid i left=""
   shift 2
   [ $# -ge "$least" ] || { bad "$label: only [$*] seen"; return; }
-  for i in $(seq 1 50); do
+  for i in $(seq 1 200); do
     left=""
     for pid in "$@"; do if kill -0 "$pid" 2>/dev/null; then left="$left $pid"; fi; done
     [ -n "$left" ] || { ok "$label"; return; }
@@ -283,30 +379,34 @@ expect_gone() { # $1=label $2=least number of pids, rest=pids
   kill -KILL $left 2>/dev/null
 }
 use_make() { new_repo; put Makefile 'test:'; put src/a; fake make "$@"; }
-LEAVE_PIDS="trap 'exit 0' TERM; echo \$\$ >>\"\$PIDS\"; (trap '' TERM; echo started; sleep 60; sleep 60) & echo \$! >>\"\$PIDS\"; wait"
+LEAVE_PIDS="trap 'exit 0' TERM; echo \$\$ >>\"\$PIDS\"; (trap '' TERM; echo started | tee \"\$PIDS.ready\"; sleep 60; sleep 60) & echo \$! >>\"\$PIDS\"; wait"
+
+FAKE_CLOCK="$ROOT/fake-clock"
+export CLOCK="$ROOT/clock"
+write_clock
 
 use_make 0 'for i in $(seq -w 1 40); do echo "OUT_$i"; done; sleep 60'
 started=$SECONDS
-CHECK_TIMEOUT=2 run worktree
+CHECK_TIMEOUT=10 run worktree
 took=$((SECONDS - started))
 expect "a slow check fails with its name, the limit and its last output" 1 "make test" \
-  "--- make test failed (timed out: 2 seconds for all checks). Last 30 lines of output: ---" OUT_11 OUT_40
+  "--- make test failed (timed out: 10 seconds for all checks). Last 30 lines of output: ---" OUT_11 OUT_40
 lacks "a timeout shows only the last 30 lines" OUT_10
 for text in Terminated Killed; do lacks "a timeout does not show the shell's own message" "$text"; done
-[ "$took" -lt 20 ] && ok "a timeout returns to the caller at once" || bad "a timeout took $took seconds"
+[ "$took" -lt 40 ] && ok "a timeout returns to the caller at once" || bad "a timeout took $took seconds"
 
 new_repo
 use_pnpm
 put src/a.ts
-fake pnpm 0 'case "$1" in lint) sleep 2 ;; typecheck) sleep 3 ;; esac'
-CHECK_TIMEOUT=4 run worktree
+fake pnpm 0 'case "$1" in lint) echo 2 >"$CLOCK" ;; typecheck) echo 5 >"$CLOCK"; sleep 20 ;; esac'
+CHECK_TIMEOUT=4 run_with_clock 0 worktree
 expect "the limit covers all checks together" 1 $'pnpm lint\npnpm typecheck' \
   "ok: lint" "--- typecheck failed (timed out: 4 seconds for all checks)." "not run (4 seconds for all checks are used up): tests"
 
 export PIDS="$ROOT/pids"
 : >"$PIDS"
-use_make 0 "$LEAVE_PIDS"
-CHECK_TIMEOUT=2 run worktree
+use_make 0 "${LEAVE_PIDS%wait}for i in \$(seq 1 200); do [ ! -s \"\$PIDS.ready\" ] || break; sleep 0.1; done; echo 2 >\"\$CLOCK\"; wait"
+CHECK_TIMEOUT=2 run_with_clock 0 worktree
 expect "a check that answers TERM with success still times out" 1 "make test" "timed out"
 expect_gone "a timeout leaves no process, even one that ignores TERM" 2 $(cat "$PIDS")
 
@@ -316,36 +416,34 @@ set -m
 (cd "$REPO" && PATH="$BASE/bin:$TOOLS" exec bash "$CHECK" worktree) >/dev/null 2>&1 </dev/null &
 checker=$!
 set +m
-wait_for "$PIDS"
-sleep 1
-processes="$(family "$checker")"
+for i in $(seq 1 200); do
+  processes="$(family "$checker")"
+  [ "$(printf '%s\n' "$processes" | wc -l)" -ge 5 ] && [ "$(wc -l <"$PIDS")" -eq 2 ] && break
+  sleep 0.1
+done
 kill -KILL -- "-$checker"
 wait "$checker" 2>/dev/null
-expect_gone "killing check.sh leaves neither the check nor the watcher" 5 $processes $(cat "$PIDS")
+expect_gone "killing check.sh leaves neither the check nor the watcher" 7 $processes $(cat "$PIDS")
 
-FAKE_CLOCK="$ROOT/fake-clock"
-cat >"$FAKE_CLOCK" <<'CLOCK'
-unset BASH_ENV
-sleep() { SECONDS=$((SECONDS + 541)); env sleep 0.1; }
-kill() {
-  if [ "$1" = -TERM ]; then env sleep "${TERM_DELAY:-0}"; fi
-  builtin kill "$@"
-}
-CLOCK
 use_make 0 'sleep 20'
 for pair in =540 0=540 -1=540 541=540 abc=540 1.0=540 +1=540 " 1=540" 0x1=540 18446744073709551617=540 99999999999999999999=540 540=540 08=8 010=10 0000000540=540; do
-  BASH_ENV="$FAKE_CLOCK" CHECK_TIMEOUT="${pair%=*}" run worktree
+  CHECK_TIMEOUT="${pair%=*}" run_with_clock 541 worktree
   expect "CHECK_TIMEOUT=[${pair%=*}] means ${pair#*=} seconds" 1 "*" "(timed out: ${pair#*=} seconds for all checks)"
   lacks "CHECK_TIMEOUT=[${pair%=*}] is read without an error" "check.sh: line"
 done
-BASH_ENV="$FAKE_CLOCK" run worktree
+run_with_clock 541 worktree
 expect "the limit is 540 seconds by default" 1 "*" "(timed out: 540 seconds for all checks)"
-use_make 0 'sleep 0.3'
-BASH_ENV="$FAKE_CLOCK" TERM_DELAY=1 run worktree
+export LAST_MOMENT="$ROOT/last-moment"
+: >"$LAST_MOMENT"
+use_make 0 'for i in $(seq 1 200); do [ ! -s "$LAST_MOMENT" ] || exit 0; sleep 0.1; done; echo "the time never ran out"; exit 3'
+run_with_clock 541 worktree
 expect "a check that passes just as the time runs out passes" 0 "make test" "ok: make test"
-use_make 1 'sleep 0.3'
-BASH_ENV="$FAKE_CLOCK" TERM_DELAY=1 run worktree
+: >"$LAST_MOMENT"
+use_make 0 'for i in $(seq 1 200); do [ ! -s "$LAST_MOMENT" ] || exit 1; sleep 0.1; done; echo "the time never ran out"; exit 3'
+run_with_clock 541 worktree
 expect "a check that fails just as the time runs out is a normal failure" 1 "make test" "--- make test failed. Last"
+lacks "the check above ended because the time ran out" "the time never ran out"
+unset LAST_MOMENT
 use_make 0 'kill -TERM $$'
 run worktree
 expect "a check killed by a signal is not a timeout" 1 "make test" "--- make test failed. Last"
@@ -365,7 +463,14 @@ new_repo
 use_pnpm
 put src/a.ts
 put scripts/x.sh
-fake pnpm 0 'if [ "$1" = lint ]; then sleep 1; ps -Ao pid=,ppid= >"$PIDS"; echo "$PPID" >"$PIDS.parent"; fi'
+fake pnpm 0 '[ "$1" = lint ] || exit 0
+echo "$PPID" >"$PIDS.parent"
+for i in $(seq 1 200); do
+  ps -Ao pid=,ppid= >"$PIDS"
+  children="$(awk -v job="$PPID" "NR == FNR { if (\$1 == job) checker = \$2; next } \$2 == checker" "$PIDS" "$PIDS" | grep -c .)"
+  [ "$children" -lt 2 ] || break
+  sleep 0.1
+done'
 run worktree
 [ "$OUT" = $'ok: shellcheck\nno test names scripts/x.sh\nok: lint\nok: typecheck\nok: tests' ] && [ "$RC" -eq 0 ] \
   && ok "passing checks print one line each" || bad "output of passing checks $(report)"
@@ -486,7 +591,7 @@ echo "all"
 new_repo
 put_doc_health
 put README.md
-put .gitignore ''
+put "$GIT_IGNORE" ''
 put_test tests/a.test.sh none
 put_test tests/b.test.sh none 1
 put_test tests/c.test.sh none

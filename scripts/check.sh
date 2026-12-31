@@ -15,7 +15,13 @@ usage() {
 MODE="$1"
 case "$MODE" in worktree | staged | all) ;; *) usage ;; esac
 
-TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+if ! TOP="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  [ "$MODE" != worktree ] || exit 0
+  echo "git could not find the repository, so nothing was checked:"
+  git rev-parse --show-toplevel 2>&1 || true
+  echo "Fix what git reports above, or run this inside a git repository."
+  exit 1
+fi
 cd "$TOP"
 
 WORK="$(mktemp -d)"

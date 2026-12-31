@@ -16,7 +16,7 @@
 #
 # Run: bash tests/stop-check.test.sh
 set -uo pipefail
-unset CLAUDE_PROJECT_DIR
+unset CLAUDE_PROJECT_DIR CHECK_TIMEOUT
 export HOOK_PROFILE=strict
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -16,6 +16,7 @@
 #
 # Run: bash scripts/test-cursor-hooks.sh
 set -uo pipefail
+unset CHECK_TIMEOUT
 export HOOK_PROFILE=strict
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -3,6 +3,7 @@ set -uo pipefail
 
 unset ALLOW_MAIN_COMMIT
 unset CLAUDE_PROJECT_DIR
+unset CHECK_TIMEOUT
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLAUDE_SETTINGS="$REPO_ROOT/.claude/settings.json"
@@ -191,6 +192,24 @@ commit|""
 pr|""
 sessionUrl|false
 CASES
+
+block_commands() {
+  local file="$1" top="$2" second="$3"
+  awk -v top="$top:" -v second="  $second:" '
+    { sub(/\r$/, "") }
+    /^[^ #]/ { in_top = ($0 == top); in_second = 0; next }
+    /^  [^ #]/ { in_second = (in_top && $0 == second); next }
+    in_second && /^ +(- )?run: / { sub(/^ +(- )?run: /, ""); print }
+  ' "$file"
+}
+
+echo "git hook and CI wiring"
+got="$(block_commands "$REPO_ROOT/lefthook.yml" pre-commit commands)"
+[ "$got" = "bash scripts/check.sh staged" ] && ok "Lefthook pre-commit runs check.sh staged" \
+  || bad "Lefthook pre-commit commands: [$got]"
+got="$(block_commands "$REPO_ROOT/.github/workflows/ci.yml" jobs checks)"
+printf '%s\n' "$got" | grep -qxF "bash scripts/check.sh all" && ok "the CI checks job runs check.sh all" \
+  || bad "CI checks job commands: [$got]"
 
 make_exec_fixture() {
   local base dir
