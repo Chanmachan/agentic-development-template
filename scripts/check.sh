@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SECONDS=0
+MAX_SECONDS=540
 FIXTURE_READER="tests/protect-config.test.sh"
 SHOWN_FILES=5
 
@@ -61,12 +63,65 @@ read_files() {
   done <"$WORK/files"
 }
 
+read_time_limit() {
+  TIME_LIMIT="$MAX_SECONDS"
+  if [[ "${CHECK_TIMEOUT:-}" =~ ^0*([1-9][0-9]{0,2})$ ]] && [ "${BASH_REMATCH[1]}" -lt "$MAX_SECONDS" ]; then
+    TIME_LIMIT="${BASH_REMATCH[1]}"
+  fi
+}
+
+record_status() {
+  local status=0
+  "$@" || status=$?
+  echo "$status" >"$LOG.status"
+}
+
+stop_when_late() {
+  set +e
+  while [ "$SECONDS" -lt "$TIME_LIMIT" ] && kill -0 "$$"; do sleep 1; done
+  : >"$LOG.late"
+  kill -TERM -- "-$1"
+  sleep 1
+  kill -KILL -- "-$1"
+}
+
+run_limited() {
+  local group watcher
+  {
+    set -m
+    record_status "$@" >"$LOG" 2>&1 </dev/null &
+    group=$!
+    stop_when_late "$group" >/dev/null 2>&1 </dev/null &
+    watcher=$!
+    set +m
+    wait "$group" || true
+    if [ ! -e "$LOG.late" ]; then kill -KILL -- "-$watcher" || true; fi
+    wait "$watcher" || true
+  } 2>/dev/null
+  if [ -s "$LOG.status" ]; then return "$(cat "$LOG.status")"; fi
+  if [ -e "$LOG.late" ]; then LATE=" (timed out: $TIME_LIMIT seconds for all checks)"; fi
+  return 1
+}
+
+run_command() {
+  if [ "$MODE" = worktree ]; then
+    run_limited "$@"
+  else
+    "$@" >"$LOG" 2>&1 </dev/null
+  fi
+}
+
 run_check() {
-  local name="$1"
+  local name="$1" LATE=""
   shift
+  if [ "$MODE" = worktree ] && [ "$SECONDS" -ge "$TIME_LIMIT" ]; then
+    FAILED=1
+    echo "not run ($TIME_LIMIT seconds for all checks are used up): $name"
+    return
+  fi
   CHECK_NO=$((CHECK_NO + 1))
   LOG="$WORK/$CHECK_NO.log"
-  if "$@" >"$LOG" 2>&1 </dev/null; then
+  if run_command "$@"; then
     echo "ok: $name"
   else
     FAILED=1
@@ -75,7 +130,7 @@ run_check() {
       cat "$LOG"
       return
     fi
-    printf '\n--- %s failed. Last 30 lines of output: ---\n' "$name"
+    printf '\n--- %s failed%s. Last 30 lines of output: ---\n' "$name" "$LATE"
     tail -30 "$LOG"
   fi
 }
@@ -248,6 +303,7 @@ fi
 read_files
 unset $(git rev-parse --local-env-vars)
 
+read_time_limit
 LANGUAGE="$(detect_language)"
 UNTESTED=0
 

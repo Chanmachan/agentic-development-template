@@ -3,7 +3,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECK="$REPO_ROOT/scripts/check.sh"
-unset $(git rev-parse --local-env-vars)
+unset $(git rev-parse --local-env-vars) CHECK_TIMEOUT
 
 PASS=0
 FAIL=0
@@ -17,7 +17,7 @@ trap 'rm -rf "$ROOT"' EXIT
 
 TOOLS="$ROOT/tools"
 mkdir "$TOOLS"
-for tool in awk bash cat dirname env find git grep mkdir mktemp rm sed seq tail touch; do
+for tool in awk bash cat dirname env find git grep mkdir mktemp ps rm sed seq sleep tail touch; do
   ln -s "$(command -v "$tool")" "$TOOLS/$tool"
 done
 
@@ -258,6 +258,127 @@ put Makefile 'test:'
 fake make 1
 run worktree
 expect "make test failure" 1 "make test" "--- make test failed."
+
+echo "worktree: time limit"
+family() { # $1=pid -> its living descendants
+  ps -Ao pid=,ppid= | awk -v root="$1" '
+    { parent[$1 + 0] = $2 + 0 }
+    END { for (p in parent) { q = parent[p]; while (q > 1 && q != root) q = parent[q]; if (q == root + 0) print p } }'
+}
+wait_for() { # $1=file that must get content
+  local i
+  for i in $(seq 1 100); do [ -s "$1" ] && return; sleep 0.1; done
+}
+expect_gone() { # $1=label $2=least number of pids, rest=pids
+  local label="$1" least="$2" pid i left=""
+  shift 2
+  [ $# -ge "$least" ] || { bad "$label: only [$*] seen"; return; }
+  for i in $(seq 1 50); do
+    left=""
+    for pid in "$@"; do if kill -0 "$pid" 2>/dev/null; then left="$left $pid"; fi; done
+    [ -n "$left" ] || { ok "$label"; return; }
+    sleep 0.1
+  done
+  bad "$label: still alive:$left"
+  kill -KILL $left 2>/dev/null
+}
+use_make() { new_repo; put Makefile 'test:'; put src/a; fake make "$@"; }
+LEAVE_PIDS="trap 'exit 0' TERM; echo \$\$ >>\"\$PIDS\"; (trap '' TERM; echo started; sleep 60; sleep 60) & echo \$! >>\"\$PIDS\"; wait"
+
+use_make 0 'for i in $(seq -w 1 40); do echo "OUT_$i"; done; sleep 60'
+started=$SECONDS
+CHECK_TIMEOUT=2 run worktree
+took=$((SECONDS - started))
+expect "a slow check fails with its name, the limit and its last output" 1 "make test" \
+  "--- make test failed (timed out: 2 seconds for all checks). Last 30 lines of output: ---" OUT_11 OUT_40
+lacks "a timeout shows only the last 30 lines" OUT_10
+for text in Terminated Killed; do lacks "a timeout does not show the shell's own message" "$text"; done
+[ "$took" -lt 20 ] && ok "a timeout returns to the caller at once" || bad "a timeout took $took seconds"
+
+new_repo
+use_pnpm
+put src/a.ts
+fake pnpm 0 'case "$1" in lint) sleep 2 ;; typecheck) sleep 3 ;; esac'
+CHECK_TIMEOUT=4 run worktree
+expect "the limit covers all checks together" 1 $'pnpm lint\npnpm typecheck' \
+  "ok: lint" "--- typecheck failed (timed out: 4 seconds for all checks)." "not run (4 seconds for all checks are used up): tests"
+
+export PIDS="$ROOT/pids"
+: >"$PIDS"
+use_make 0 "$LEAVE_PIDS"
+CHECK_TIMEOUT=2 run worktree
+expect "a check that answers TERM with success still times out" 1 "make test" "timed out"
+expect_gone "a timeout leaves no process, even one that ignores TERM" 2 $(cat "$PIDS")
+
+: >"$PIDS"
+use_make 0 "$LEAVE_PIDS"
+set -m
+(cd "$REPO" && PATH="$BASE/bin:$TOOLS" exec bash "$CHECK" worktree) >/dev/null 2>&1 </dev/null &
+checker=$!
+set +m
+wait_for "$PIDS"
+sleep 1
+processes="$(family "$checker")"
+kill -KILL -- "-$checker"
+wait "$checker" 2>/dev/null
+expect_gone "killing check.sh leaves neither the check nor the watcher" 5 $processes $(cat "$PIDS")
+
+FAKE_CLOCK="$ROOT/fake-clock"
+cat >"$FAKE_CLOCK" <<'CLOCK'
+unset BASH_ENV
+sleep() { SECONDS=$((SECONDS + 541)); env sleep 0.1; }
+kill() {
+  if [ "$1" = -TERM ]; then env sleep "${TERM_DELAY:-0}"; fi
+  builtin kill "$@"
+}
+CLOCK
+use_make 0 'sleep 20'
+for pair in =540 0=540 -1=540 541=540 abc=540 1.0=540 +1=540 " 1=540" 0x1=540 18446744073709551617=540 99999999999999999999=540 540=540 08=8 010=10 0000000540=540; do
+  BASH_ENV="$FAKE_CLOCK" CHECK_TIMEOUT="${pair%=*}" run worktree
+  expect "CHECK_TIMEOUT=[${pair%=*}] means ${pair#*=} seconds" 1 "*" "(timed out: ${pair#*=} seconds for all checks)"
+  lacks "CHECK_TIMEOUT=[${pair%=*}] is read without an error" "check.sh: line"
+done
+BASH_ENV="$FAKE_CLOCK" run worktree
+expect "the limit is 540 seconds by default" 1 "*" "(timed out: 540 seconds for all checks)"
+use_make 0 'sleep 0.3'
+BASH_ENV="$FAKE_CLOCK" TERM_DELAY=1 run worktree
+expect "a check that passes just as the time runs out passes" 0 "make test" "ok: make test"
+use_make 1 'sleep 0.3'
+BASH_ENV="$FAKE_CLOCK" TERM_DELAY=1 run worktree
+expect "a check that fails just as the time runs out is a normal failure" 1 "make test" "--- make test failed. Last"
+use_make 0 'kill -TERM $$'
+run worktree
+expect "a check killed by a signal is not a timeout" 1 "make test" "--- make test failed. Last"
+
+new_repo
+put_doc_health
+use_pnpm
+put src/a.ts
+stage
+fake pnpm 0 'case "$1" in lint) sleep 2 ;; esac'
+for mode in staged all; do
+  CHECK_TIMEOUT=1 run "$mode"
+  expect "$mode has no time limit" 0 "*" "ok: lint"
+done
+
+new_repo
+use_pnpm
+put src/a.ts
+put scripts/x.sh
+fake pnpm 0 'if [ "$1" = lint ]; then sleep 1; ps -Ao pid=,ppid= >"$PIDS"; echo "$PPID" >"$PIDS.parent"; fi'
+run worktree
+[ "$OUT" = $'ok: shellcheck\nno test names scripts/x.sh\nok: lint\nok: typecheck\nok: tests' ] && [ "$RC" -eq 0 ] \
+  && ok "passing checks print one line each" || bad "output of passing checks $(report)"
+checker="$(awk -v pid="$(cat "$PIDS.parent")" '$1 == pid { print $2 }' "$PIDS")"
+expect_gone "passing checks leave no watcher" 2 $(awk -v pid="$checker" '$2 == pid { print $1 }' "$PIDS")
+unset PIDS
+
+new_repo
+put scripts/x.sh
+for i in $(seq 1 20); do put "tests/t$i.test.sh" ': x.sh'; done
+run worktree
+expect "many quick checks pass" 0 "*"
+[ -z "$(printf '%s\n' "$OUT" | grep -v '^ok: ')" ] && ok "quick checks print nothing else" || bad "extra output of quick checks $(report)"
 
 echo "worktree: how changes are read"
 new_repo
