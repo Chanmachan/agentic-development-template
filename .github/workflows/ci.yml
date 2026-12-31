@@ -1,10 +1,10 @@
 name: CI
 
 # This is a language-agnostic scaffolding template (no app code, no package
-# manifest yet), so CI exercises the repo's own testable surface: the doc
-# health guardrail and the bash fixture test suite under tests/. Add
-# lint/typecheck/build jobs here once a language stack is chosen (see README
-# "Checklist: What to Edit When Starting a New Project").
+# manifest yet), so CI exercises the repo's own testable surface through
+# scripts/check.sh. Once a language stack is chosen, add the steps that install
+# its tools to the checks job (see README "Checklist: What to Edit When Starting
+# a New Project").
 
 on:
   pull_request:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Skip tests and shellcheck for docs-only changes
+      - name: Skip the checks job for docs-only changes
         id: detect
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -55,64 +55,15 @@ jobs:
       - name: Check AGENTS.md/CLAUDE.md pointers and ADR freshness
         run: bash scripts/check-doc-health.sh
 
-  tests:
-    name: Bash Test Suite
+  checks:
+    name: Checks
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run tests/*.test.sh
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(tests/*.test.sh)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No tests/*.test.sh files found — skipping (this is a template; an empty tests/ directory is expected until fixtures are added)."
-            exit 0
-          fi
-          for f in "${files[@]}"; do
-            echo "::group::$f"
-            bash "$f"
-            echo "::endgroup::"
-          done
-      - name: Run Cursor hook fixtures (if the harness has landed)
-        run: |
-          set -euo pipefail
-          # scripts/test-cursor-hooks.sh ships with the .cursor/ implementer
-          # harness (ADR 0006), which may not be merged yet on every branch.
-          # Guard on file existence so CI is green both before and after that
-          # merge. The script shadows pnpm/make/biome/oxlint with fakes on a
-          # temp PATH, so no extra toolchain install is needed here — only jq,
-          # which ubuntu-latest ships preinstalled.
-          if [ -f scripts/test-cursor-hooks.sh ]; then
-            bash scripts/test-cursor-hooks.sh
-          else
-            echo "scripts/test-cursor-hooks.sh not present on this branch yet — skipping"
-          fi
-
-  shellcheck:
-    name: Shellcheck
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run shellcheck (error-level gate)
-        run: |
-          set -euo pipefail
-          # Pinned to --severity=error as a warning-level backstop: style/info
-          # findings (e.g. SC1091 for sourced lib files) are noisy across the
-          # bash+jq hook scripts and shouldn't block CI yet. Tightening to
-          # warning/style severity is future work once existing scripts have
-          # been cleaned up incrementally.
-          shopt -s nullglob
-          files=(scripts/*.sh scripts/lib/*.sh .claude/hooks/*.sh .claude/hooks/lib/*.sh .codex/hooks/*.sh .codex/hooks/lib/*.sh)
-          if [ -d .cursor/hooks ]; then
-            while IFS= read -r -d '' f; do files+=("$f"); done < <(find .cursor/hooks -name '*.sh' -print0)
-          fi
-          echo "Checking: ${files[*]}"
-          shellcheck --severity=error "${files[@]}"
+      - name: Run every check
+        run: bash scripts/check.sh all
 
   # Uncomment once a language stack is chosen (see README "Checklist: What to
   # Edit When Starting a New Project"). Runs `pnpm audit --audit-level=moderate`

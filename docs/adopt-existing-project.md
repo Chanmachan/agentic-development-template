@@ -33,7 +33,7 @@
 
 1. **棚卸し (読むだけ)** — 既存の AI 設定 (`CLAUDE.md` / `AGENTS.md` / `.claude/` / `.cursor/` / `.codex/`)、git hooks、CI、`.gitignore`、言語・パッケージマネージャ・lint / typecheck / test のコマンド、ブランチとコミットの規約。
 2. **計画** — 上の表をこのプロジェクト用に埋め、部品ごとに共有か個人かを決めて `tasks/<id>-todo.md` に書く。棚卸しで分かった事実は `tasks/<id>-notes.md` に分ける。テンプレートから何を持ち込み、何を持ち込まないかもここで決める。承認を得るまでファイルを変更しない。
-3. **持ち込む** — 必要な部品だけを持ち込む。言語依存の部分 (`post-lint.sh` / `stop-check.sh` のコマンド、`lefthook.yml` の lint・typecheck) は、このプロジェクトのツールチェーンに合わせる。既存の規約 (コミットの prefix、ブランチ名) とぶつかる部分は既存側に合わせる。
+3. **持ち込む** — 必要な部品だけを持ち込む。言語依存の部分 (`post-lint.sh` のコマンドと、stop hook・lefthook・CI が共に呼ぶ `scripts/check.sh` の lint・typecheck・test) は、このプロジェクトのツールチェーンに合わせる。hook を持ち込むなら `scripts/check.sh` も持ち込む。hook は先に作業中のリポジトリの `scripts/check.sh` を探すので、同じ名前の別のスクリプトが既にあれば、それを `worktree` という引数で呼んでしまう。持ち込む前に確かめる。既存の規約 (コミットの prefix、ブランチ名) とぶつかる部分は既存側に合わせる。
 4. **個人分を除外する** — `.git/info/exclude` に追記し、`git check-ignore -v <path>` で効いていることを、`git status --porcelain` が空であることを確かめる。
 5. **worktree に対応する** — 未追跡のファイルは新しい worktree に現れない。`tasks/` のような共有したい個人ディレクトリは symlink する。gitignored のファイルをコピーしたいなら `.worktreeinclude` (`.gitignore` と同じ書式) を使い、`.worktreeinclude` 自体も exclude する。
 6. **検証** — hook はテンプレートの `tests/` を流用できる範囲でテストする。新しいセッションを起動し、`/context` で rules・skills が載っていることを確かめる。最後に `git status --porcelain` が空であること、PR 本文やコミットに個人ハーネスの言及が無いことを確かめる。
@@ -47,8 +47,8 @@
 - **`settings.local.json` の ignore**: Claude Code が初めて書き込むときは、利用者の global な git excludes に追加される。手で作った場合は自分で ignore する。
 - **worktree の `${CLAUDE_PROJECT_DIR}`** は、worktree ではなくセッションを始めた分岐元を指す。hook のスクリプトを `${CLAUDE_PROJECT_DIR}` 相対で参照すると、worktree のブランチで hook を書き換えても、動くのは分岐元のスクリプトのまま。
 - **テンプレートの Claude hook 配線**: `worktree-setup` 1 本 (SessionStart の `startup|fork`) は `${CLAUDE_PROJECT_DIR:-.}`、その他 5 本は `$CLAUDE_PROJECT_DIR` の絶対パス起動。`protect-config` / `git-guard` には `onFailure: "block"`。Codex 側 6 本は `git rev-parse --show-toplevel` からの絶対パスで、`onFailure: "block"` は同じ 2 本だけ。Codex の SessionStart は `scripts/sync-local-docs.sh` を直接呼ぶので、hook だけを写すと `tasks/` の symlink は張られない。
-- **manifest がサブフォルダにしか無いリポジトリ**: `stop-check` は repo の最上位だけを見るので、無言で通る。最上位に `test:` ターゲットのある `Makefile` を置く。個人のオーバーレイなら `.git/info/exclude` にも足す (足さないと未追跡の変更と見なされ、毎回検査が走る)。
-- **Grok の worker**: `scripts/grok-worker.sh` は、対象の worktree に `.claude/hooks/` のガードがあり、プロジェクトの設定から配線されていることを起動前に確かめる。hook が追跡されていない置き方 (個人オーバーレイ) では、起動前に断られる見込み (未確認)。
+- **manifest がサブフォルダにしか無い、または見分けられない言語のリポジトリ**: `scripts/check.sh` は repo の最上位だけを見るので、コードを変えると「検査できない」として stop が止まる。最上位に、本物のテストを走らせる `test:` ターゲットのある `Makefile` を置く。個人のオーバーレイなら `.git/info/exclude` にも足す (足さないと未追跡の変更と見なされ、毎回検査が走る)。
+- **Grok の worker**: `scripts/grok-worker.sh` は、対象の worktree に `.claude/hooks/` のガードと `scripts/check.sh` があり、ガードがプロジェクトの設定から配線されていることを起動前に確かめる。hook が追跡されていない置き方 (個人オーバーレイ) では、起動前に断られる見込み (未確認)。
 - **機密**: クライアント案件の名前・パス・接続情報を、テンプレートや `~/.claude/` の全プロジェクト共通の設定に持ち出さない。
 
 ## 文脈を減らす設定 (任意)

@@ -30,11 +30,11 @@ Grok が既定で使うのは `.cursor/rules/` だけです(フックは下の�
 3. **実装**: Composer が実装 + テスト。Cursor IDE では下記フックが実装中ゲートとして働く。
    Grok の worker は commit せず、diff を全部読んだ orchestrator が commit する。
 4. **commit / push**: ここから先は git/CI レベルの最終防衛線が**エージェント非依存**で効く
-   (lefthook pre-commit = doc-health、commit-msg = prefix 規約の検査、GitHub Actions CI = doc-health +
-   `tests/*.test.sh` + フックの fixture + shellcheck)。
-   - 注意: lint / typecheck (pre-commit) と test (pre-push) は `lefthook.yml` にコメントアウトの例があるだけで、
-     CI にも lint / typecheck は無い。言語を決めたら両方で有効にする。
-     docs だけの変更では、CI の test と shellcheck は skip される。
+   (lefthook pre-commit = `scripts/check.sh staged`、commit-msg = prefix 規約の検査、GitHub Actions CI =
+   doc-health + `scripts/check.sh all`)。
+   - pre-commit は doc-health と、stage 済みの変更に合わせた shellcheck・lint だけ。型とテストは stop と CI が見る。
+     言語を決めたら、CI の `checks` ジョブにその道具を入れる手順を足す。
+     docs だけの変更では、CI の `checks` は skip される。
    - commit-msg の検査は CI には無い。`--no-verify`(規約で禁止)や lefthook を通さない git クライアントでの
      commit はこの検査を素通りする。
 5. **レビュー対応・merge・archive**: 従来どおり Claude/Codex 側で(`/fix-review`、`tasks.jsonl` 更新)。
@@ -58,7 +58,7 @@ Cursor の hook は6イベント(`beforeShellExecution` / `beforeMCPExecution` /
 | `protect-read.sh` | `beforeReadFile` (`Read`) | **秘密ファイルの読取を拒否**(`.env*`/鍵/credential)→ 漏洩防止 | `permission: deny` |
 | `protect-shell.sh` | `beforeShellExecution` | `.env`/鍵を触るシェル(`cat .env` 等の抜け道)を拒否 | `permission: deny` |
 | `post-lint.sh` | `afterFileEdit` | 編集後の TS/JS を `biome format` + `oxlint --fix` | 観測のみ |
-| `stop-check.sh` | `stop` | 終了時に lint + typecheck + test、失敗なら `followup_message` で続行を促す | followup 注入 |
+| `stop-check.sh` | `stop` | 終了時に `scripts/check.sh worktree` を走らせ、失敗なら `followup_message` で続行を促す | followup 注入 |
 | `lib/protected.sh` | — | 保護判定の共有ロジック(3ガードが使う)+ `CURSOR_HOOK_DEBUG` 捕捉(5フック共通) | — |
 | `lib/profile.sh` | — | `HOOK_PROFILE`(minimal/standard/strict)ゲート。既定 standard で5フック有効 | — |
 
@@ -67,7 +67,8 @@ Cursor の hook は6イベント(`beforeShellExecution` / `beforeMCPExecution` /
   読まれた時点で内容がコンテキストに漏れる。Cursor は読取を事前拒否できるので Claude より綺麗に塞げる。
 - **書込の事前ブロックは `preToolUse`(matcher=`Write`)**。matcher は tool 種別(`Write`/`Read`/`Shell`/
   `MCP:*`)で指定する点に注意(verb 文字列ではない)。
-- **stop-check は full**(lint+type+test)で `.claude`/`.codex` とパリティ。`loop_count` で無限ループを防止
+- **stop-check の検査の中身は `scripts/check.sh`** で、`.claude`/`.codex`・lefthook・CI と共有する(ADR 0015)。
+  このフックが持つのは結果の返し方とループ防止だけ。`loop_count` で無限ループを防止
   (既定上限 2、`CURSOR_STOP_LOOP_LIMIT` で調整可。Cursor 側の `loop_limit` は既定5)。
 - `strict` は ADR 0003 では `suggest-compact` 等も含むが Cursor へ未移植なので、本ハーネスでは
   `strict` ≒ `standard`(5フック)。`minimal` は post-lint のみ。

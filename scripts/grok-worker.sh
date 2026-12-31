@@ -3,7 +3,7 @@ set -uo pipefail
 
 MODEL=composer-2.5
 AUXILIARY_LIMIT=1200
-GUARD_PLACES=(.claude/hooks .codex/hooks .cursor/hooks scripts/lib scripts/grok-worker.sh)
+GUARD_PLACES=(.claude/hooks .codex/hooks .cursor/hooks scripts/lib scripts/check.sh scripts/grok-worker.sh)
 HOOK_FILES=(protect-config.sh git-guard.sh stop-check.sh)
 LOCAL_CONFIG=(.claude/settings.local.json .grok CLAUDE.local.md .envrc)
 SECRET_FORMS=(
@@ -531,6 +531,7 @@ preflight_inspect() {
   for name in "${HOOK_FILES[@]}"; do
     [ -f "$WT/.claude/hooks/$name" ] || refuse 8 "the worktree has no .claude/hooks/$name"
   done
+  [ -f "$WT/scripts/check.sh" ] || refuse 8 "the worktree has no scripts/check.sh"
 }
 
 config_file() {

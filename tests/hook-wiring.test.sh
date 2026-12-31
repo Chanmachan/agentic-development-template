@@ -202,6 +202,7 @@ make_exec_fixture() {
   cp -R "$REPO_ROOT/.codex/hooks" "$dir/.codex/"
   cp "$REPO_ROOT/.codex/hooks.json" "$dir/.codex/"
   cp -R "$REPO_ROOT/scripts/lib" "$dir/scripts/"
+  cp "$REPO_ROOT/scripts/check.sh" "$dir/scripts/"
   echo '{}' > "$dir/package.json"
   : > "$dir/pnpm-lock.yaml"
   mkdir -p "$dir/bin"
@@ -263,7 +264,7 @@ run_wired_stdout "$FIX" "$PL_CMD" '{}'
 
 echo 'x' > "$FIX/src.ts"
 run_wired_stdout "$FIX" "$STOP_CMD" '{"stop_hook_active":false}'
-echo "$OUT" | grep -qE '"decision": *"block"' \
+{ echo "$OUT" | grep -qE '"decision": *"block"' && echo "$OUT" | grep -q 'lint failed'; } \
   && ok "Claude stop-check blocks failing gate from sub" \
   || bad "Claude stop-check block rc=$RC out=$OUT"
 
@@ -302,7 +303,7 @@ run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"c
 
 echo 'y' > "$FIX/src2.ts"
 run_wired_stdout "$FIX" "${codex_cmds[4]}" '{"stop_hook_active":false}'
-echo "$OUT" | grep -qE '"decision": *"block"' \
+{ echo "$OUT" | grep -qE '"decision": *"block"' && echo "$OUT" | grep -q 'lint failed'; } \
   && ok "Codex stop-check blocks failing gate from sub" \
   || bad "Codex stop-check block rc=$RC out=$OUT"
 

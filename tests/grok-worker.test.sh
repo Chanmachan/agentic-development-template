@@ -54,6 +54,7 @@ build_template() {
   for name in protect-config git-guard stop-check; do
     printf 'exit 0\n' >"$TEMPLATE/.claude/hooks/$name.sh"
   done
+  printf 'exit 0\n' >"$TEMPLATE/scripts/check.sh"
   printf 'one\ntwo\n' >"$TEMPLATE/src/a.txt"
   printf 'keep\n' >"$TEMPLATE/dir/keep.txt"
   printf 'readme\n' >"$TEMPLATE/README.md"
@@ -500,7 +501,7 @@ new_case
 for value in '' . ./src .. ../x src/../x src/.. a..b /etc/x / 'src/*' 'a?' 'a[b' 'a]' 'a{b' 'a}' src//a \
   tsconfig.json src/tsconfig.json .env src/.env.local .claude/settings.json .git .git/ .git/config .GIT src scripts .claude \
   .claude/hooks .claude/hooks/ .claude/hooks/new.sh .codex/hooks/ .cursor/hooks/lib/ scripts/lib scripts/lib/ \
-  scripts/lib/new.sh scripts/grok-worker.sh .Claude/Hooks/new.sh; do
+  scripts/lib/new.sh scripts/check.sh scripts/grok-worker.sh .Claude/Hooks/new.sh; do
   ALLOW=(src/ "$value")
   run_worker; expect_preflight "4 allow [$value]" 4
 done
@@ -610,6 +611,10 @@ for name in protect-config git-guard stop-check; do
   run_worker; expect_preflight "8 $name.sh is not in the worktree" 8 "$name.sh"
 done
 new_case
+git -C "$WT" rm -q scripts/check.sh
+git -C "$WT" commit -qm "no check"
+run_worker; expect_preflight "8 check.sh is not in the worktree" 8 "scripts/check.sh"
+new_case
 auxiliary_limit 1.5
 printf '%s\n' 'trap "cat \"$cfg/inspect.json\"; exit 0" TERM' 'sleep 20' >"$CFG/inspect-effect.sh"
 run_worker; expect_preflight "8 an inspect that timed out" 8 timeout
@@ -701,10 +706,11 @@ effect 'echo "{}" >dir/tsconfig.json'
 ALLOW=(dir/)
 run_worker; expect_run "2 protected file in scope" 3 protected "" 'protected: dir/tsconfig.json'
 new_case
-effect 'echo x >>scripts/grok-worker.sh; mkdir -p scripts/lib; echo x >scripts/lib/new.sh'
+effect 'echo x >>scripts/grok-worker.sh; echo x >>scripts/check.sh; mkdir -p scripts/lib; echo x >scripts/lib/new.sh'
 ALLOW=(scripts/)
 run_worker; expect_run "2 guard place in scope" 3 protected "" 'protected: scripts/lib/new.sh'
 check "2 the worker script itself" has_entry violations 'protected: scripts/grok-worker.sh'
+check "2 the check entry point" has_entry violations 'protected: scripts/check.sh'
 new_case
 effect 'mkdir -p .claude/hooks .codex/hooks .cursor/hooks; for d in .claude .codex .cursor; do echo x >$d/hooks/n.txt; done'
 ALLOW=(.claude/ .codex/ .cursor/)
