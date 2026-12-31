@@ -16,7 +16,7 @@
 #
 # Run: bash tests/stop-check.test.sh
 set -uo pipefail
-unset CLAUDE_PROJECT_DIR
+unset CLAUDE_PROJECT_DIR CHECK_TIMEOUT
 export HOOK_PROFILE=strict
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,6 +58,20 @@ run_stop_wt() { # $1=hook $2=worktree cwd $3=bin dir $4=project dir $5=json -> $
   RC=$?
 }
 is_block() { echo "$OUT" | grep -qE '"decision": *"block"'; }
+blocks_with() { is_block && echo "$OUT" | grep -qF -- "$1"; }
+
+make_hook_copy() { # $1=hook path -> a checkout that holds only the hook
+  local dir rel
+  dir="$(mktemp -d)"
+  rel="$(dirname "${1#"$REPO_ROOT"/}")"
+  mkdir -p "$dir/$rel"
+  cp -R "$REPO_ROOT/$rel/." "$dir/$rel/"
+  echo "$dir"
+}
+put_check() { # $1=dir $2=word $3=exit code
+  mkdir -p "$1/scripts"
+  printf 'echo "%s $*"\nexit %s\n' "$2" "$3" > "$1/scripts/check.sh"
+}
 
 for HOOK in "${HOOKS[@]}"; do
   label="${HOOK#"$REPO_ROOT"/}"
@@ -92,7 +106,7 @@ for HOOK in "${HOOKS[@]}"; do
 
   echo 'x' > "$SKIPDIR/src.ts"
   run_stop "$HOOK" "$SKIPDIR" '{"stop_hook_active":false}'
-  is_block && ok "docs + one code change still runs the gate" || bad "mixed change should block (out=$OUT)"
+  blocks_with "lint failed" && ok "docs + one code change still runs the gate" || bad "mixed change should block (out=$OUT)"
   rm -rf "$SKIPDIR"
 
   # --- porcelain edge cases: renames and quote-worthy paths -----------------
@@ -105,7 +119,7 @@ for HOOK in "${HOOKS[@]}"; do
   mkdir -p "$RENDIR/docs"
   git_quiet -C "$RENDIR" mv src.ts docs/src.md
   run_stop "$HOOK" "$RENDIR" '{"stop_hook_active":false}'
-  is_block && ok "code-to-docs rename still runs the gate" || bad "code-to-docs rename should block (out=$OUT)"
+  blocks_with "lint failed" && ok "code-to-docs rename still runs the gate" || bad "code-to-docs rename should block (out=$OUT)"
   git_quiet -C "$RENDIR" commit -m mv1
   echo 'n' > "$RENDIR/note.md"
   git_quiet -C "$RENDIR" add -A
@@ -139,7 +153,7 @@ for HOOK in "${HOOKS[@]}"; do
   SUBDIR="$(make_fixture 1)"
   echo 'x' > "$SUBDIR/src.ts"
   run_stop_sub "$HOOK" "$SUBDIR" '{"stop_hook_active":false}'
-  is_block && ok "subfolder cwd code change blocks on failing checks" \
+  blocks_with "lint failed" && ok "subfolder cwd code change blocks on failing checks" \
     || bad "subfolder cwd code change should block (rc=$RC out=$OUT)"
   rm -rf "$SUBDIR"
 
@@ -157,7 +171,7 @@ for HOOK in "${HOOKS[@]}"; do
     || bad "worktree add failed for case A"
   echo 'x' > "$WT_A_BASE/linked/src.ts"
   run_stop_wt "$HOOK" "$WT_A_BASE/linked" "$MAINDIR" "$MAINDIR" '{"stop_hook_active":false}'
-  is_block && ok "linked worktree dirty blocks (main clean)" \
+  blocks_with "lint failed" && ok "linked worktree dirty blocks (main clean)" \
     || bad "linked worktree dirty should block (rc=$RC out=$OUT)"
   git_quiet -C "$MAINDIR" worktree remove --force "$WT_A_BASE/linked" 2>/dev/null || true
   rm -rf "$WT_A_BASE" "$MAINDIR"
@@ -172,6 +186,32 @@ for HOOK in "${HOOKS[@]}"; do
     || bad "linked worktree clean should skip (rc=$RC out=$OUT)"
   git_quiet -C "$MAINDIR_B" worktree remove --force "$WT_B_BASE/linked" 2>/dev/null || true
   rm -rf "$WT_B_BASE" "$MAINDIR_B"
+
+  WHERE="$(make_fixture 0)"
+  COPY="$(make_hook_copy "$HOOK")"
+  COPIED="$COPY/$label"
+  run_stop "$COPIED" "$WHERE" '{"stop_hook_active":false}'
+  { blocks_with "scripts/check.sh not found" && blocks_with "設定を緩め"; } && ok "no check.sh anywhere blocks" \
+    || bad "no check.sh anywhere should block (rc=$RC out=$OUT)"
+  run_stop "$COPIED" "$WHERE" '{"stop_hook_active":true}'
+  { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "no check.sh: stop_hook_active still short-circuits" \
+    || bad "no check.sh with stop_hook_active should be silent (rc=$RC out=$OUT)"
+  put_check "$COPY" BESIDE_HOOK 1
+  run_stop "$COPIED" "$WHERE" '{"stop_hook_active":false}'
+  blocks_with "BESIDE_HOOK worktree" && ok "check.sh beside the hook is the fallback" \
+    || bad "should fall back to check.sh beside the hook (rc=$RC out=$OUT)"
+  run_stop_sub "../../$(basename "$COPY")/$label" "$WHERE" '{"stop_hook_active":false}'
+  blocks_with "BESIDE_HOOK worktree" && ok "the fallback works when the hook path is relative" \
+    || bad "relative hook path should still find check.sh (rc=$RC out=$OUT)"
+  put_check "$WHERE" OWN_CHECK 1
+  run_stop_sub "$COPIED" "$WHERE" '{"stop_hook_active":false}'
+  { blocks_with "OWN_CHECK worktree" && ! blocks_with BESIDE_HOOK; } && ok "check.sh of the current checkout wins" \
+    || bad "check.sh of the current checkout should win (rc=$RC out=$OUT)"
+  put_check "$WHERE" OWN_CHECK 0
+  run_stop "$COPIED" "$WHERE" '{"stop_hook_active":false}'
+  { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "output of a passing check.sh stays hidden" \
+    || bad "passing check.sh should be silent (rc=$RC out=$OUT)"
+  rm -rf "$WHERE" "$COPY"
 done
 
 NGIT="$(mktemp -d)"

@@ -20,6 +20,9 @@ brew install lefthook
 # jq — JSON processor used in hooks
 brew install jq
 
+# shellcheck — used by scripts/check.sh whenever a harness file changes
+brew install shellcheck
+
 # gh — GitHub CLI (used by /fix-review and /multi-review for PR operations)
 brew install gh && gh auth login
 ```
@@ -62,13 +65,8 @@ lefthook install
 
 ### 3. Configure hooks for your language
 
-**`lefthook.yml`** — uncomment the lint command for your language:
-
-| Language | Line to uncomment |
-|----------|-------------------|
-| TypeScript / JavaScript | `lint-ts` |
-| Python | `lint-py` |
-| Go | `lint-go` |
+**`scripts/check.sh`** — the one entry point for the project's checks. The stop hooks, Lefthook, and CI all call it. It picks the commands from the first of these found at the repository root: a `Makefile` with a `test:` target, `package.json` (pnpm or npm), `pyproject.toml` / `setup.py`, `go.mod`, `Cargo.toml`. What runs depends on which one it finds: npm and pnpm run lint, typecheck, and tests; Python, Go, and Rust run lint and tests; a `Makefile` runs only `make test`.  
+For any other language, or to run different commands, put a `Makefile` whose `test:` target runs your real tests at the root, or change `scripts/check.sh` (a protected file: agents need your approval).
 
 **`.claude/hooks/post-lint.sh` / `.codex/hooks/post-lint.sh`** — TS/JS is enabled by default.  
 For other languages, uncomment the relevant block and comment out the TS/JS block.
@@ -111,7 +109,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 ├── lefthook.yml           # Pre-commit hook configuration
 │
 ├── .github/
-│   ├── workflows/ci.yml   # CI: doc-health, tests/*.test.sh, shellcheck (see ADR 0007)
+│   ├── workflows/ci.yml   # CI: doc-health and scripts/check.sh all (see ADR 0007, 0015)
 │   ├── dependabot.yml     # Weekly github-actions dependency updates
 │   └── pull_request_template.md
 │
@@ -130,7 +128,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │       ├── protect-config.sh  # Block edits to configs/secrets (PreToolUse) — classification via scripts/lib/protected.sh
 │       ├── post-lint.sh       # Auto-lint after every file edit (PostToolUse)
 │       │                      # ★ Edit this to match your language
-│       ├── stop-check.sh      # Block completion until tests pass (Stop)
+│       ├── stop-check.sh      # Block completion once per response if scripts/check.sh worktree fails (Stop)
 │       ├── git-guard.sh      # Block main commits / --no-verify / force-push at main / PR body signatures (PreToolUse:Bash)
 │       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart (all profiles, see ADR 0009)
 │       └── suggest-compact.mjs # Suggest /clear when context fills (standard and strict)
@@ -170,6 +168,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   └── done/<id>.md       # Archived task records (once merged)
 │
 ├── scripts/
+│   ├── check.sh             # ★ The one entry point for project checks, harness tests, and shellcheck (ADR 0015)
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
 │   ├── grok-worker.sh       # Launch the default implementation worker (Grok Build) and check what it changed
@@ -192,14 +191,14 @@ These run automatically when the configured agent writes code:
 |---------|----------|
 | After file edit (PostToolUse) | Runs linter/formatter and feeds violations back to the agent |
 | Before config file edit (PreToolUse) | Blocks changes to configs, secrets, lockfiles, and version pins via the shared `scripts/lib/protected.sh` classification (ADR 0008). `*.example` / `*.sample` / `*.template` are allowlisted |
-| On completion (Stop) | Blocks the session from ending until lint, typecheck (if configured), and tests pass. Auto-detects pnpm via `pnpm-lock.yaml` or `packageManager` field |
+| On completion (Stop) | Runs `scripts/check.sh worktree` on the uncommitted changes. If it fails, the agent is sent back to fix it once per response (Cursor: twice by default); after that the session can end even if the check still fails. Project files run the language's checks (see "Configure hooks for your language"); harness files run shellcheck and the tests that name them; docs-only changes run nothing. It fails after 540 seconds in total. If the language cannot be detected, it blocks and explains what to do |
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
 | Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, `--no-verify`, and force-pushes at `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
 | Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` (and `codex --codex-run-as-apply-patch`) run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. This guards against misuse and is not a boundary — see "Known limits" below |
-| Before commit (Lefthook `pre-commit`) | Checks `AGENTS.md` line count and ADR freshness |
+| Before commit (Lefthook `pre-commit`) | `bash scripts/check.sh staged`: doc-health every time, plus shellcheck for staged harness files and lint for staged project files. An undetected language only warns here, and a project detected through its `Makefile` skips lint |
 | Before commit (Lefthook `commit-msg`) | `bash scripts/check-commit-msg.sh` rejects commit messages that don't follow `.claude/rules/git.md` (`prefix: description`, single line, no agent trailers; editor comment lines ignored; `Merge`/`Revert` exempted) |
-| On every PR / push to `main` (GitHub Actions) | Agent-independent backstop: doc-health, the `tests/*.test.sh` suite, and shellcheck re-run in CI regardless of whether local hooks ran — see ADR 0007 |
+| On every PR / push to `main` (GitHub Actions) | Agent-independent backstop: doc-health and `bash scripts/check.sh all` run in CI regardless of whether local hooks ran — see ADR 0007 and ADR 0015 |
 
 `check-doc-health.sh` emits WARN (non-blocking) on ADR staleness based on `DOC_HEALTH_WARN_DAYS` (default `14`) and `DOC_HEALTH_ERROR_DAYS` (default `30`) days since `Last-validated`; both thresholds only differ in message wording — neither fails the check. Non-numeric values fall back to the default with a WARN.
 
@@ -212,13 +211,12 @@ These run automatically when the configured agent writes code:
 | Job | What it checks |
 |-----|-----------------|
 | `changes` | `scripts/ci-detect-code-changes.sh` — plain-git check of whether the change set is docs-only (`docs/`, `idea/`, `research/`, root `*.md`); fails safe to running everything on any doubt. Edit `is_docs_only` in the script to adapt it |
-| `doc-health` | `bash scripts/check-doc-health.sh` — same check as the lefthook `pre-commit` hook |
-| `tests` | Every `tests/*.test.sh`, plus `scripts/test-cursor-hooks.sh` if present (guarded by a file-existence check so CI stays green whether or not the `.cursor/` harness has landed on a given branch) |
-| `shellcheck` | `scripts/*.sh` and `scripts/lib/*.sh`; `.claude/hooks/*.sh` and `.claude/hooks/lib/*.sh` (two explicit levels, not recursive); `.codex/hooks/*.sh` and `.codex/hooks/lib/*.sh` (same, two levels); `.cursor/hooks/**/*.sh` recursively via `find` if `.cursor/hooks` exists — at `--severity=error`, a warning-level gate for now; tightening it is future work |
+| `doc-health` | `bash scripts/check-doc-health.sh` — runs on docs-only changes too |
+| `checks` | `bash scripts/check.sh all` — doc-health; shellcheck at `--severity=error` over `scripts/*.sh`, `scripts/lib/*.sh`, `.claude/hooks/` and `.codex/hooks/` (each with its `lib/`), and everything under `.cursor/hooks/`; every `tests/*.test.sh` and `scripts/test-cursor-hooks.sh`; and the language's checks if project files are tracked |
 
-`tests` and `shellcheck` are skipped on docs-only changes via a job-level `if:`. A job skipped that way reports as success and does not block a required check, whereas a workflow skipped by `on.<event>.paths` filters leaves required checks pending forever — so use job-level `if:`, not path filters. The condition is `!cancelled() && needs.changes.outputs.code != 'false'`, so a failed or crashed `changes` job runs everything instead of skipping it.
+`checks` is skipped on docs-only changes via a job-level `if:`. A job skipped that way reports as success and does not block a required check, whereas a workflow skipped by `on.<event>.paths` filters leaves required checks pending forever — so use job-level `if:`, not path filters. The condition is `!cancelled() && needs.changes.outputs.code != 'false'`, so a failed or crashed `changes` job runs everything instead of skipping it.
 
-This is a language-agnostic template with no application code yet, so CI only covers the template's own testable surface. Add lint/typecheck/build/test jobs for your stack once you've filled in `docs/spec.md` and picked a language (see the Checklist below). See ADR 0007 for the rationale.
+This is a language-agnostic template with no application code yet, so CI only covers the template's own testable surface. Once project files are tracked, `checks` also runs the language's checks, and stays red until you add the steps that install your language's tools to that job (see the Checklist below). See ADR 0007 and ADR 0015 for the rationale.
 
 ---
 
@@ -264,7 +262,7 @@ node scripts/ctx-now.mjs
 
 ### Hook paths and startup failures
 
-Claude Code hooks in `.claude/settings.json` invoke scripts via `$CLAUDE_PROJECT_DIR` (absolute). Codex hooks in `.codex/hooks.json` build paths with `git rev-parse --show-toplevel`. Either way, hooks keep working when the session `cd`s into a subdirectory. `stop-check` resolves the repo/worktree root the same way before running lint/typecheck/test.
+Claude Code hooks in `.claude/settings.json` invoke scripts via `$CLAUDE_PROJECT_DIR` (absolute). Codex hooks in `.codex/hooks.json` build paths with `git rev-parse --show-toplevel`. Either way, hooks keep working when the session `cd`s into a subdirectory. `stop-check` resolves the repo/worktree root the same way, then runs that checkout's `scripts/check.sh`. If it has none, the copy next to the hook is used; if neither exists, it blocks.
 
 On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **git-guard** also stops the tool when the hook itself fails: any non-zero exit other than 2, a timeout, or a script that cannot start. How older Claude Code versions treat unknown keys is unverified. **Recovery:** if a guard hook is missing or broken, fix the hook file from a normal terminal (or restore from git); broken **git-guard** can block all Bash tools, and broken **protect-config** can block Write/Edit.
 
@@ -290,7 +288,11 @@ Two things to know when changing `.codex/hooks.json`:
   - **Not seen:** `bash -c 'apply_patch …'`, `eval`, and `xargs`; quotes or a JSON escape inside the word (`apply_"patch"`, `apply\u005fpatch`); a quoted prefix (`"env" apply_patch`); a path containing spaces (`"/opt/my tools/apply_patch"`); a prefix whose option takes a value (`sudo -u root apply_patch`); other prefixes (`timeout`, `nice`, `stdbuf`, `setsid`, `builtin`, `coproc`); a leading redirect (`<p.txt apply_patch`).
   - **Blocked needlessly:** `rg "tool_name|apply_patch"`, `command -v apply_patch`, and a commit message or here-doc with a line that starts with `apply_patch`. Reword the command, or run it from a normal terminal.
 - Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). `onFailure: "block"` on the two guards then stops shell commands and edits, so start Codex from a checkout that has the hooks. Older Codex versions have not been measured.
-- `stop-check` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, it passes silently; add a root `Makefile` with a `test:` target.
+- `scripts/check.sh` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, or the language is not one it knows, changed project files fail the check; add a root `Makefile` whose `test:` target runs your real tests. It cannot tell an empty `test:` target from a real one.
+- `stop-check` only looks at uncommitted changes, and for harness files it only runs the tests that name them. CI runs everything.
+- `check.sh worktree` fails once its checks have taken 540 seconds in total, and names the check it stopped and the ones it did not run. Claude Code and Codex cut a stop hook off at about 600 seconds and let the session end without a word, so the script gives up first. If you set the hook's `timeout` below 540 seconds, a slow check still passes silently. In a project whose checks take longer than that, every stop is blocked once. What Cursor does when its stop hook runs out of time has not been measured.
+- When `check.sh worktree` stops a check at the time limit, it kills that check's process group. A child that moved itself into another process group can keep running.
+- Outside a git repository, or when git itself fails to find the repository (for example, because of `safe.directory`), the stop check does nothing and lets the session end. `check.sh staged` and `check.sh all` fail there and show git's error.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
 
 See ADR 0009 for what was measured and what remains unverified.
@@ -413,7 +415,8 @@ Files you **must** edit:
 - [ ] Install language tools (see Prerequisites above)
 - [ ] `docs/spec.md` — Write project purpose and goals
 - [ ] `docs/adr/000*-*.md` — Record your tech stack decisions
-- [ ] `lefthook.yml` — Uncomment the lint command for your language
+- [ ] `scripts/check.sh` — Confirm it detects your language; if not, add a root `Makefile` with a real `test:` target
+- [ ] `.github/workflows/ci.yml` — Add the steps that install your language's tools to the `checks` job
 - [ ] `.claude/hooks/post-lint.sh` / `.codex/hooks/post-lint.sh` — Uncomment the block for your language
 - [ ] `tasks/<id>-todo.md` + `tasks/tasks.jsonl` — Add your first task (see `.claude/rules/tasks.md`)
 - [ ] `AGENTS.md` — Add project-specific rules if needed (keep under 50 lines)
@@ -425,6 +428,7 @@ Files you should **not** change (they are the guardrails themselves):
 - `.claude/hooks/protect-config.sh` / `.codex/hooks/protect-config.sh`
 - `.claude/hooks/stop-check.sh` / `.codex/hooks/stop-check.sh`
 - `scripts/lib/protected.sh`
+- `scripts/check.sh` (except to add or change a language's commands)
 - `scripts/check-doc-health.sh`
 
 ---

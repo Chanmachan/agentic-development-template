@@ -3,6 +3,7 @@ set -uo pipefail
 
 unset ALLOW_MAIN_COMMIT
 unset CLAUDE_PROJECT_DIR
+unset CHECK_TIMEOUT
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLAUDE_SETTINGS="$REPO_ROOT/.claude/settings.json"
@@ -192,6 +193,24 @@ pr|""
 sessionUrl|false
 CASES
 
+block_commands() {
+  local file="$1" top="$2" second="$3"
+  awk -v top="$top:" -v second="  $second:" '
+    { sub(/\r$/, "") }
+    /^[^ #]/ { in_top = ($0 == top); in_second = 0; next }
+    /^  [^ #]/ { in_second = (in_top && $0 == second); next }
+    in_second && /^ +(- )?run: / { sub(/^ +(- )?run: /, ""); print }
+  ' "$file"
+}
+
+echo "git hook and CI wiring"
+got="$(block_commands "$REPO_ROOT/lefthook.yml" pre-commit commands)"
+[ "$got" = "bash scripts/check.sh staged" ] && ok "Lefthook pre-commit runs check.sh staged" \
+  || bad "Lefthook pre-commit commands: [$got]"
+got="$(block_commands "$REPO_ROOT/.github/workflows/ci.yml" jobs checks)"
+printf '%s\n' "$got" | grep -qxF "bash scripts/check.sh all" && ok "the CI checks job runs check.sh all" \
+  || bad "CI checks job commands: [$got]"
+
 make_exec_fixture() {
   local base dir
   base="$(mktemp -d)"
@@ -202,6 +221,7 @@ make_exec_fixture() {
   cp -R "$REPO_ROOT/.codex/hooks" "$dir/.codex/"
   cp "$REPO_ROOT/.codex/hooks.json" "$dir/.codex/"
   cp -R "$REPO_ROOT/scripts/lib" "$dir/scripts/"
+  cp "$REPO_ROOT/scripts/check.sh" "$dir/scripts/"
   echo '{}' > "$dir/package.json"
   : > "$dir/pnpm-lock.yaml"
   mkdir -p "$dir/bin"
@@ -263,7 +283,7 @@ run_wired_stdout "$FIX" "$PL_CMD" '{}'
 
 echo 'x' > "$FIX/src.ts"
 run_wired_stdout "$FIX" "$STOP_CMD" '{"stop_hook_active":false}'
-echo "$OUT" | grep -qE '"decision": *"block"' \
+{ echo "$OUT" | grep -qE '"decision": *"block"' && echo "$OUT" | grep -q 'lint failed'; } \
   && ok "Claude stop-check blocks failing gate from sub" \
   || bad "Claude stop-check block rc=$RC out=$OUT"
 
@@ -302,7 +322,7 @@ run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"c
 
 echo 'y' > "$FIX/src2.ts"
 run_wired_stdout "$FIX" "${codex_cmds[4]}" '{"stop_hook_active":false}'
-echo "$OUT" | grep -qE '"decision": *"block"' \
+{ echo "$OUT" | grep -qE '"decision": *"block"' && echo "$OUT" | grep -q 'lint failed'; } \
   && ok "Codex stop-check blocks failing gate from sub" \
   || bad "Codex stop-check block rc=$RC out=$OUT"
 

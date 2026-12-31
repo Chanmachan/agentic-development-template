@@ -16,6 +16,7 @@
 #
 # Run: bash scripts/test-cursor-hooks.sh
 set -uo pipefail
+unset CHECK_TIMEOUT
 export HOOK_PROFILE=strict
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,7 +52,7 @@ done
 # guard files) must refuse edits to themselves — a single edit to any of them
 # could neuter every write-protection check. The .claude/scripts-lib cases are
 # covered in tests/protect-config.test.sh; this exercises the .cursor copies.
-for p in "/repo/.cursor/hooks/stop-check.sh" "/repo/.cursor/hooks/lib/protected.sh" "/repo/scripts/lib/protected.sh"; do
+for p in "/repo/.cursor/hooks/stop-check.sh" "/repo/.cursor/hooks/lib/protected.sh" "/repo/scripts/lib/protected.sh" "/repo/scripts/check.sh"; do
   run_hook protect-config.sh '{"tool_input":{"file_path":"'"$p"'"}}'
   { [ "$RC" -eq 0 ] && is_deny; } && ok "deny guard self-edit $p" || bad "$p should deny, rc=$RC out=$OUT"
 done
@@ -269,19 +270,19 @@ make_toolchain() { # $1=exit code
 run_stop() { OUT="$(cd "$1" && printf '%s' "$2" | PATH="$1/bin:$PATH" bash "$HOOKS_DIR/stop-check.sh" 2>/dev/null)"; RC=$?; }
 FAILDIR="$(make_toolchain 1)"
 run_stop "$FAILDIR" '{"loop_count":0}'
-{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'Do not stop yet'; } && ok "failing checks emit followup" || bad "failing should emit followup (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'Do not stop yet' && echo "$OUT" | grep -q 'lint failed'; } && ok "failing checks emit followup" || bad "failing should emit followup (out=$OUT)"
 { echo "$OUT" | grep -q 'OUT_40' && echo "$OUT" | grep -q 'OUT_11'; } && ok "followup includes failing output tail" || bad "followup should include output tail (out=$OUT)"
 echo "$OUT" | grep -q 'OUT_10' && bad "followup should truncate to last 30 lines (OUT_10 leaked)" || ok "output tail is truncated to last 30 lines"
 echo "$OUT" | grep -q '設定を緩め' && ok "followup forbids loosening configs/deleting tests" || bad "followup should forbid config loosening (out=$OUT)"
 run_stop "$FAILDIR" '{"loop_count":1}'
-echo "$OUT" | grep -q 'followup_message' && ok "below limit still nudges" || bad "loop_count=1 should nudge (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "below limit still nudges" || bad "loop_count=1 should nudge (out=$OUT)"
 run_stop "$FAILDIR" '{"loop_count":2}'
 { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "at limit short-circuits (silent)" || bad "loop guard should be silent (rc=$RC out=$OUT)"
 run_stop "$FAILDIR" '{"loop_count":"abc"}'
-echo "$OUT" | grep -q 'followup_message' && ok "non-numeric loop_count treated as 0" || bad "non-numeric should nudge (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "non-numeric loop_count treated as 0" || bad "non-numeric should nudge (out=$OUT)"
 export CURSOR_STOP_LOOP_LIMIT=3
 run_stop "$FAILDIR" '{"loop_count":2}'
-echo "$OUT" | grep -q 'followup_message' && ok "CURSOR_STOP_LOOP_LIMIT raises threshold (loop_count=2 nudges)" || bad "limit override should nudge (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "CURSOR_STOP_LOOP_LIMIT raises threshold (loop_count=2 nudges)" || bad "limit override should nudge (out=$OUT)"
 unset CURSOR_STOP_LOOP_LIMIT
 export CURSOR_STOP_LOOP_LIMIT=abc
 run_stop "$FAILDIR" '{"loop_count":2}'
@@ -306,7 +307,7 @@ run_stop "$SKIPDIR" '{"loop_count":0}'
 { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "md/docs/tasks-only changes skip checks" || bad "docs-only should skip (rc=$RC out=$OUT)"
 echo 'x' > "$SKIPDIR/other.ts"
 run_stop "$SKIPDIR" '{"loop_count":0}'
-echo "$OUT" | grep -q 'followup_message' && ok "docs + one code change still runs the gate" || bad "mixed change should emit followup (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "docs + one code change still runs the gate" || bad "mixed change should emit followup (out=$OUT)"
 rm -rf "$SKIPDIR"
 
 # Porcelain edge cases: a staged code→docs rename reports two paths and must
@@ -319,7 +320,7 @@ git_quiet -C "$RENDIR" commit -m seed
 mkdir -p "$RENDIR/docs"
 git_quiet -C "$RENDIR" mv src.ts docs/src.md
 run_stop "$RENDIR" '{"loop_count":0}'
-echo "$OUT" | grep -q 'followup_message' && ok "code-to-docs rename still runs the gate" || bad "code-to-docs rename should emit followup (out=$OUT)"
+{ echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "code-to-docs rename still runs the gate" || bad "code-to-docs rename should emit followup (out=$OUT)"
 git_quiet -C "$RENDIR" commit -m mv1
 echo 'n' > "$RENDIR/note.md"
 git_quiet -C "$RENDIR" add -A
@@ -368,6 +369,33 @@ NPMDIR="$(make_toolchain_npm 1)"
 run_stop "$NPMDIR" '{"loop_count":0}'
 { echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -q 'lint failed'; } && ok "npm fallback: failing npm run emits followup" || bad "npm fallback should emit followup (out=$OUT)"
 rm -rf "$NPMDIR"
+
+WHERE="$(make_toolchain 0)"
+COPY="$(mktemp -d)"
+mkdir -p "$COPY/.cursor" "$COPY/scripts" "$WHERE/scripts" "$WHERE/sub"
+cp -R "$HOOKS_DIR" "$COPY/.cursor/"
+cp -R "$REPO_ROOT/scripts/lib" "$COPY/scripts/"
+run_copy() { OUT="$(cd "$WHERE/sub" && printf '{"loop_count":%s}' "$1" | PATH="$WHERE/bin:$PATH" bash "../../$(basename "$COPY")/.cursor/hooks/stop-check.sh" 2>/dev/null)"; RC=$?; }
+follows_up_with() { echo "$OUT" | grep -q 'followup_message' && echo "$OUT" | grep -qF -- "$1"; }
+run_copy 0
+{ follows_up_with "scripts/check.sh not found" && follows_up_with "設定を緩め"; } && ok "no check.sh anywhere emits followup" || bad "no check.sh anywhere should emit followup (rc=$RC out=$OUT)"
+run_copy 2
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "no check.sh: the loop limit still short-circuits" || bad "no check.sh at the limit should be silent (rc=$RC out=$OUT)"
+printf 'echo "BESIDE_HOOK $*"\nexit 1\n' > "$COPY/scripts/check.sh"
+run_copy 0
+follows_up_with "BESIDE_HOOK worktree" && ok "check.sh beside the hook is the fallback" || bad "should fall back to check.sh beside the hook (rc=$RC out=$OUT)"
+printf 'echo "OWN_CHECK $*"\nexit 1\n' > "$WHERE/scripts/check.sh"
+run_copy 0
+{ follows_up_with "OWN_CHECK worktree" && ! follows_up_with BESIDE_HOOK; } && ok "check.sh of the current checkout wins" || bad "check.sh of the current checkout should win (rc=$RC out=$OUT)"
+printf 'echo "OWN_CHECK $*"\n' > "$WHERE/scripts/check.sh"
+run_copy 0
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "output of a passing check.sh stays hidden" || bad "passing check.sh should be silent (rc=$RC out=$OUT)"
+rm -rf "$WHERE" "$COPY"
+NGIT="$(mktemp -d)"
+echo '{}' > "$NGIT/package.json"
+run_stop "$NGIT" '{"loop_count":0}'
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "outside git stays silent" || bad "outside git should be silent (rc=$RC out=$OUT)"
+rm -rf "$NGIT"
 
 echo "hooks.json (event wiring)"
 jq -e '.hooks | type == "object" and (has("beforeSubmitPrompt") | not)' "$REPO_ROOT/.cursor/hooks.json" >/dev/null 2>&1 \

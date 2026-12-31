@@ -55,7 +55,7 @@ for HOOK in "${HOOKS[@]}"; do
   # substring matching, so these two cases exercise both the shared lib and one
   # harness's own hook copy; the .cursor copy is exercised in
   # scripts/test-cursor-hooks.sh instead (its own protect-config.sh guard).
-  for p in "/repo/scripts/lib/protected.sh" "/repo/.claude/hooks/protect-config.sh"; do
+  for p in "/repo/scripts/lib/protected.sh" "/repo/.claude/hooks/protect-config.sh" "/repo/scripts/check.sh"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 2 ] && ok "deny guard self-edit $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
@@ -79,7 +79,7 @@ for HOOK in "${HOOKS[@]}"; do
   # override applies to non-.env config templates, exercising that the
   # *.example/*.sample/*.template precedence still wins over PROTECTED_PATTERNS
   # (tsconfig.json) for those.
-  for p in "/repo/.env.example" "/repo/foo.env" "/repo/src/ok.ts" "/repo/tsconfig.json.example"; do
+  for p in "/repo/.env.example" "/repo/foo.env" "/repo/src/ok.ts" "/repo/tsconfig.json.example" "/repo/src/check.sh"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
   done

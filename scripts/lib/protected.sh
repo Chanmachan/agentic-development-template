@@ -48,6 +48,7 @@ PROTECTED_PATTERNS=(
   "lib/protected.sh"
   "protect-config.sh"
   "stop-check.sh"
+  "scripts/check.sh"
   # ADR 0009 (self-protection perimeter): the rest of the hook perimeter --
   # every remaining hook script, the shared profile-gating lib, and the
   # hook-WIRING files (.claude/settings.json, .cursor/hooks.json,
