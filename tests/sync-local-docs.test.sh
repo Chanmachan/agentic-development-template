@@ -1556,6 +1556,96 @@ else
   bad "26h leak warning failed rc=$rc"
 fi
 
+prepare_fixture
+mkdir -p "$FIX_MAIN/main/sub-call/deep"
+git -C "$FIX_MAIN/main" commit --allow-empty -qm "sub-call"
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+cp "$SOURCE_SCRIPT" "$FIX_SCRIPT"
+chmod +x "$FIX_SCRIPT"
+set +e
+out_main_sub="$(cd "$FIX_MAIN/main/sub-call" && bash "$FIX_SCRIPT" 2>&1)"
+rc_main_sub=$?
+out_main_deep="$(cd "$FIX_MAIN/main/sub-call/deep" && bash "$FIX_SCRIPT" 2>&1)"
+rc_main_deep=$?
+set -u
+if [ "$rc_main_sub" -eq 0 ] && [ "$rc_main_deep" -eq 0 ] && \
+   printf '%s' "$out_main_sub" | grep -q '分岐元' && \
+   printf '%s' "$out_main_deep" | grep -q '分岐元'; then
+  ok "27 main checkout subfolder and deep: rc 0 branch-root message"
+else
+  bad "27 main subfolder rc=$rc_main_sub/$rc_main_deep"
+fi
+
+prepare_fixture
+mkdir -p "$FIX_MAIN/main/real-sub/nested"
+ln -s real-sub "$FIX_MAIN/main/link-sub"
+git -C "$FIX_MAIN/main" commit --allow-empty -qm "link-sub"
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+cp "$SOURCE_SCRIPT" "$FIX_SCRIPT"
+chmod +x "$FIX_SCRIPT"
+set +e
+out_real="$(cd "$FIX_MAIN/main/real-sub/nested" && bash "$FIX_SCRIPT" 2>&1)"
+rc_real=$?
+out_link="$(cd "$FIX_MAIN/main/link-sub/nested" && bash "$FIX_SCRIPT" 2>&1)"
+rc_link=$?
+set -u
+if [ "$rc_real" -eq 0 ] && [ "$rc_link" -eq 0 ] && \
+   [ "$out_real" = "$out_link" ]; then
+  ok "27b symlink path into main subfolder matches real path output"
+else
+  bad "27b symlink vs real subfolder output mismatch rc=$rc_real/$rc_link"
+fi
+
+LINK_DOCS_FIX="$TMP/link-docs-$$"
+mkdir -p "$LINK_DOCS_FIX/A/docs" "$LINK_DOCS_FIX/B"
+git -C "$LINK_DOCS_FIX/A" init -b main -q
+git -C "$LINK_DOCS_FIX/A" config user.email "fixture@example.com"
+git -C "$LINK_DOCS_FIX/A" config user.name "Fixture"
+printf '%s\n' '/tasks' >>"$LINK_DOCS_FIX/A/.gitignore"
+mkdir -p "$LINK_DOCS_FIX/A/tasks"
+git -C "$LINK_DOCS_FIX/A" add .gitignore
+git -C "$LINK_DOCS_FIX/A" commit -qm "init A"
+git -C "$LINK_DOCS_FIX/B" init -q
+ln -s ../A/docs "$LINK_DOCS_FIX/B/link"
+mkdir -p "$LINK_DOCS_FIX/A/docs/nested"
+FIX_SCRIPT="$LINK_DOCS_FIX/sync-local-docs.sh"
+cp "$SOURCE_SCRIPT" "$FIX_SCRIPT"
+chmod +x "$FIX_SCRIPT"
+set +e
+out_a="$(cd "$LINK_DOCS_FIX/A/docs/nested" && bash "$FIX_SCRIPT" 2>&1)"
+rc_a=$?
+out_b="$(cd "$LINK_DOCS_FIX/B/link/nested" && bash "$FIX_SCRIPT" 2>&1)"
+rc_b=$?
+set -u
+if [ "$rc_a" -eq 0 ] && [ "$rc_b" -eq 0 ] && [ "$out_a" = "$out_b" ] && \
+   printf '%s' "$out_a" | grep -q '分岐元'; then
+  ok "27c B/link to A/docs nested: same output as A/docs nested"
+else
+  bad "27c cross-repo symlink docs path rc=$rc_a/$rc_b"
+fi
+
+prepare_fixture
+add_worktree wt-case27d
+FIX_SCRIPT="$FIX_MAIN/sync-local-docs.sh"
+mkdir -p "$FIX_MAIN/main/wt-sub-src/deep"
+echo 'wt-sub-data' >"$FIX_MAIN/main/wt-sub-src/deep/x.local"
+printf '%s\n' 'wt-sub-src/' >>"$FIX_MAIN/main/.gitignore"
+git -C "$FIX_MAIN/main" add .gitignore
+git -C "$FIX_MAIN/main" commit -qm "27d main"
+mkdir -p "$FIX_WT/wt-sub-dst"
+
+inject_paths "$FIX_SCRIPT" '"wt-sub-src"'
+set +e
+out="$(cd "$FIX_WT/wt-sub-dst" && bash "$FIX_SCRIPT" 2>&1)"
+rc=$?
+set -u
+if [ "$rc" -eq 0 ] && [ "$(cat "$FIX_WT/wt-sub-src/deep/x.local")" = 'wt-sub-data' ] && \
+   [ -L "$FIX_WT/tasks" ]; then
+  ok "27d linked worktree subfolder: sync rc 0"
+else
+  bad "27d worktree subfolder sync failed rc=$rc"
+fi
+
 echo
 echo "----------------------------------------"
 echo "PASS=$PASS  FAIL=$FAIL"

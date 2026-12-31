@@ -15,7 +15,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/scripts/sync-tasks.sh"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+LINK_FIX=""
+trap 'rm -rf "$TMP" ${LINK_FIX:+"$LINK_FIX"}' EXIT
 
 # Throwaway git repo so the script's git-common-dir resolution works.
 git -C "$TMP" init -q
@@ -282,6 +283,57 @@ set -e
 assert_match "FAIL: line 2: parent 'ghost' is not an existing task id" "$lint_out"
 assert_match "FAIL: line 3: parent 'n' is the row itself" "$lint_out"
 assert_match "FAIL: line 4: invalid row (parent must be str or null" "$lint_out"
+
+mkdir -p "$TMP/sub/deep"
+cat >"$REG" <<'EOF'
+{"id": "sub-lint", "status": "planned", "todo": "tasks/sub-lint-todo.md"}
+EOF
+touch tasks/sub-lint-todo.md
+set +e
+lint_out="$(cd "$TMP/sub" && bash "$SCRIPT" lint 2>&1)"
+lint_rc=$?
+set -e
+[ "$lint_rc" -eq 0 ] || { echo "FAIL: lint from subfolder (rc=$lint_rc)"; echo "$lint_out"; fail=1; }
+assert_match "OK: 1 tasks" "$lint_out"
+set +e
+lint_out="$(cd "$TMP/sub/deep" && bash "$SCRIPT" lint 2>&1)"
+lint_rc=$?
+set -e
+[ "$lint_rc" -eq 0 ] || { echo "FAIL: lint from two-level subfolder (rc=$lint_rc)"; echo "$lint_out"; fail=1; }
+assert_match "OK: 1 tasks" "$lint_out"
+(cd "$TMP/sub" && bash "$SCRIPT" upsert sub-upsert id=sub-upsert status=planned todo=tasks/sub-upsert-todo.md >/dev/null)
+touch tasks/sub-upsert-todo.md
+got="$(bash "$SCRIPT" get sub-upsert)"
+assert_match '"id": "sub-upsert"' "$got"
+[ "$(grep -c '"id": "sub-upsert"' "$REG")" -eq 1 ] || { echo "FAIL: subfolder upsert not in root registry"; fail=1; }
+
+mkdir -p "$TMP/no-tasks-sub/nested"
+[ ! -e "$TMP/no-tasks-sub/nested/tasks" ] || { echo "FAIL: precond nested/tasks exists"; fail=1; }
+(cd "$TMP/no-tasks-sub/nested" && bash "$SCRIPT" upsert no-local-tasks id=no-local-tasks status=planned todo=tasks/no-local-tasks-todo.md >/dev/null)
+touch tasks/no-local-tasks-todo.md
+[ ! -e "$TMP/no-tasks-sub/nested/tasks" ] || { echo "FAIL: tasks/ created under subfolder"; fail=1; }
+got="$(bash "$SCRIPT" get no-local-tasks)"
+assert_match '"id": "no-local-tasks"' "$got"
+
+LINK_FIX="$(mktemp -d)"
+REPO_A="$LINK_FIX/A"
+REPO_B="$LINK_FIX/B"
+mkdir -p "$REPO_A/docs" "$REPO_A/tasks"
+printf '%s\n' '/tasks' >>"$REPO_A/.gitignore"
+git -C "$REPO_A" init -q
+git -C "$REPO_A" config user.email "fixture@example.com"
+git -C "$REPO_A" config user.name "Fixture"
+git -C "$REPO_A" add .gitignore docs
+git -C "$REPO_A" commit -qm "init A"
+mkdir -p "$REPO_B"
+git -C "$REPO_B" init -q
+ln -s ../A/docs "$REPO_B/link"
+(cd "$REPO_B/link" && bash "$SCRIPT" upsert symlink-upsert id=symlink-upsert status=planned todo=tasks/symlink-upsert-todo.md >/dev/null)
+touch "$REPO_A/tasks/symlink-upsert-todo.md"
+got="$(cd "$REPO_A" && bash "$SCRIPT" get symlink-upsert)"
+assert_match '"id": "symlink-upsert"' "$got"
+[ -f "$REPO_A/tasks/tasks.jsonl" ] || { echo "FAIL: A registry missing"; fail=1; }
+[ ! -e "$REPO_B/tasks/tasks.jsonl" ] || { echo "FAIL: B got tasks.jsonl"; fail=1; }
 
 if [ "$fail" -ne 0 ]; then
   echo "---"
