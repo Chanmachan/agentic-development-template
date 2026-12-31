@@ -36,7 +36,7 @@ CODEX_SESSION_EXPECT="bash \"\$(git rev-parse --show-toplevel)/scripts/sync-loca
 
 CLAUDE_WIRING_EXPECT=(
   'SessionStart|startup|fork|bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
-  'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
+  'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|Delete|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
   'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
@@ -155,7 +155,7 @@ for want in "${CODEX_EXPECT[@]}"; do
   idx=$((idx + 1))
 done
 
-pc_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
+pc_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit|Delete") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 gg_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 other_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
 pl_of="$(jq -r '.hooks.PostToolUse[0].hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"

@@ -65,10 +65,61 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 brief に必ず入れる行:
 
 - 「`git checkout` / `restore` / `stash` を撃たない。スコープ外の差分は戻さず報告する」
+- 「commit しない。diff を全部読んだレーン (orchestrator) が commit する」
 - 「コメントを追加しない。copy-adapt 時も元コメントを複製しない。制約はテストで表明する」 (`.claude/rules/comments.md`)
 - エスカレーション基準 (`model-roles.md`) — 計画に無い設計判断 / 同じエラーで 2 回失敗 / 保護ファイル・スコープ外 / テストを弱める以外に手がない
 - 検証コマンドと、報告の形 (行数・含める項目)
 - プロジェクト固有の既知ノイズ (失敗に見えて失敗でない出力) があればその一覧
+
+## Grok の worker を起動する
+
+既定の実装 worker。opus に渡す例外と切り替えの条件は `model-roles.md`「実装 worker の選び方」。引数と検査の正本は `scripts/grok-worker.sh`。
+
+対象は、main のチェックアウトの外に作った linked worktree (ほかの worktree の中に入れ子のものは断られる)。スクリプトは、対象とは別のチェックアウトから実行する。対象の worktree では、先に `bash scripts/sync-local-docs.sh` を実行して `tasks/` をつなぐ。
+
+```bash
+bash scripts/grok-worker.sh \
+  --worktree <対象の worktree> \
+  --brief tasks/<id>-brief-<n>.md \
+  --allow src/foo.ts --allow tests/foo/ \
+  --check '<lint / typecheck / test のコマンド>'
+```
+
+- **brief の大きさ**: 上限 (既定は `--max-turns 60`、`--timeout 1200` 秒) で終わる 1 スライス。大きければ分ける。
+- **`--allow`**: 触ってよいファイルか、末尾に `/` を付けたディレクトリ。repo の root からの相対パスで書く。glob、保護ファイル、ガードは断られる。新しく作るファイルとテストも含める。
+- **`--check`**: 対象の worktree で、起動の前と後に走る。起動の前にも緑で、worktree を汚さないこと。Grok と同じ絞った環境変数で走るので、ほかに要る変数はコマンドの中で渡す (`FOO=1 make test`)。`XDG_CONFIG_HOME` は、設定されていれば渡る。
+- **既存のテスト**: 変えさせないなら `--allow` に入れない (範囲外として違反になる)。入れると書き換えて緑にしても検査を通るので、base の assertion と突き合わせる。直せない brief の実測では、変えるなと書いた既存のテストを書き換えて緑にした (1 回。範囲外として検出)。
+- **シェルの書き方**: 許可は `acceptEdits` + `--deny` で、規則と照合できないコマンドは実行されずに断られる。実測で断られたのは、ループ、`$(...)`、`$?` などの変数、`rg … || grep -rn …`。`make test`、`git status && git branch -a`、ファイルを名指しした `bash -n` は通った。brief には「ファイルを名指しし、ループ・`$(...)`・変数を使わず、1 コマンドずつ実行する」と書き、確認は `make test` のような 1 コマンドにまとめる。断られた物は `notices` の `denied` に出る。
+- **続きの brief**: 前の diff を読んで commit してから渡す。汚れた worktree は断られる。
+
+| 終了コード | 意味 | 次の手 |
+|---|---|---|
+| 0 | 違反なし | それでも diff を全部読み、要確認 (`notices`) も見る |
+| 2 | 使い方の誤りか、起動前の拒否 | `preflight-N` の理由を直して起動し直す |
+| 3 | 違反あり (`violations`) | 一覧を見て、採るか、作り直して撃ち直すか、opus に渡すかを決める。自動では何も戻らない。`summary.json` を書けなかったときも 3 |
+
+- 結果は `out:` に出るディレクトリの `summary.json` で見る (違反、要確認、変わったファイル、行数、ターン数、時間)。置き場を決めるなら、worktree の外を `--out` で渡す (`tasks/` の中と、スクリプトを実行する側のチェックアウトの中は断られる)。
+- 起動の前と後で、対象の worktree から見える git の設定 (include 先と、ignore・attributes の共通ファイルの中身を含む) が変わると違反 `git-config` になる。変わった名前だけが出て、値は出ない。このときは変更が隠れていることがあるので、`changed_files` を信用せず、変更ごと捨てる。`branch.*`・`remote.*`・`core.hooksPath` の変化は要確認 (`git-config-changed`、`git-hooks-changed`) にとどまる。
+- 起動の後に増えたか中身が変わった `.gitignore` (`--allow` の中は除く) がファイルを隠していると、`.gitignore` のパスと隠れた名前 (先頭 3 件) と件数が出る。開始 commit で追跡中のファイルがあるフォルダなら違反 `out-of-scope`、新しいフォルダだけなら要確認 `hidden-files`。隠れたファイルは `changed_files` に入らない。
+- 1 回目が赤で終わったら、その変更は引き継がない。起点から作り直した worktree で撃ち直す。
+
+限界:
+
+- 前提にする相手は、手を抜いたりつじつまを合わせたりする worker。同じユーザの権限で動くテストやスクリプトは、検査の記録も書き換えられる。本気で検査を壊しに来る相手は防げない。
+- 残った子プロセスは止めるが (`notices` の `leftover-process`)、プロセスグループを抜けた子は残る。
+- 禁止コマンドは文字の並びで見るので、`rg "git push" docs/` のような語を含む検索も違反に出る。逆に、`timeout 5 gh` や `eval gh` のような前置きが付いた物は拾えない。
+- 実行中に同じ PC の別の作業が git の設定を変えると、違反に出る (`branch.*` と `remote.*` は除く)。
+- hook が止めた操作 (`BLOCKED`) は拒否に数えず、違反に出る。ファイルが変わったかは `changed_files` で見る。
+- 本物の Grok は macOS でしか動かしておらず、Linux では確かめていない。
+- シェルやスクリプトからの worktree の外への書き込みは、`tasks/` と、共有の git の stash・hooks・`info/`、git の設定の変化のほかは検査に出ない。worktree の中でも、git が無視するファイルの変更は一部の設定ファイルしか見ない。
+- 次の細工は見つからない: git の index や `.git` に手を入れて変更を隠すこと、`PATH` の道具や `~/.jq` の差し替え、実行中に設定を変えて元へ戻すこと。
+- submodule の中で `.gitignore` に隠したファイルは見つからない。
+- `--allow` に `.gitignore` を名指しすると、それが隠した範囲外のファイルは報告しない。`.gitignore` の diff を読む。
+- 呼び出し元の `GIT_CONFIG_GLOBAL` の設定は使われない。
+- 触ってよい範囲の中のごまかしは機械では見つからない。diff を読むしかない。
+- `--deny` は権限の層の守りで、sandbox ではない。Grok が書いたスクリプトやテストの中から秘密ファイルを読むことは、止まらない見込み (未確認)。秘密の実物を worktree に置かない。
+- `.env.example` も Grok から読めない。要る内容は brief に書く。
+- 大きな課題での品質は測っていない。
 
 ## worker の diff を確かめる
 

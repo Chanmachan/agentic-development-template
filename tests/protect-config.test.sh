@@ -100,6 +100,14 @@ for HOOK in "${HOOKS[@]}"; do
   run_hook "$HOOK" '{"tool_input":{"file_path":"/repo/some-tool/hooks.json"}}'
   [ "$RC" -eq 0 ] && ok "allow /repo/some-tool/hooks.json (outside .codex/.cursor)" || bad "/repo/some-tool/hooks.json should allow (rc=$RC out=$OUT)"
 
+  echo "$label (Delete tool)"
+  for p in "/repo/.env" "/repo/tsconfig.json" "/repo/.claude/settings.json"; do
+    run_hook "$HOOK" '{"tool_name":"Delete","tool_input":{"file_path":"'"$p"'"}}'
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny Delete $p" || bad "Delete $p should deny (rc=$RC out=$OUT)"
+  done
+  run_hook "$HOOK" '{"tool_name":"Delete","tool_input":{"file_path":"/repo/src/ok.ts"}}'
+  [ "$RC" -eq 0 ] && ok "allow Delete /repo/src/ok.ts" || bad "Delete /repo/src/ok.ts should allow (rc=$RC out=$OUT)"
+
   echo "$label (edge cases)"
   run_hook "$HOOK" 'not json'
   [ "$RC" -eq 0 ] && ok "malformed stdin fails open (allow)" || bad "malformed stdin should fail open, rc=$RC out=$OUT"

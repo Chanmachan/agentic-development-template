@@ -21,6 +21,7 @@ PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残る
    (`pnpm lint && pnpm typecheck && pnpm test`)。終了時 `stop` フックも同じゲートを回す。
 4. **コミットは小さく**。1 コミット = 1 論理変更。コミット規約は `.claude/rules/git.md`
    (prefix 形式・1 行・Co-Authored-By 無し)。`git commit --no-verify` は使わない。
+   指示書が commit を禁じたら、それに従う (commit しない)。
 
 ## やらないこと(ガードレール)
 
