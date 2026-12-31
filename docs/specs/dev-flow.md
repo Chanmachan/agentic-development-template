@@ -43,7 +43,7 @@
 | O2 | 台帳は `tasks/tasks.jsonl`、共有資源の枠は `tasks/reference/lanes.json` | `scripts/sync-tasks.sh lint` (台帳)、`scripts/pm-boot.sh` と `orchestration` skill (資源の枠) | — | 有効 |
 | O3 | 1 タスク = 1 PR = 1 squash commit | `/land-task` (squash merge は既に行っている)。1 タスク = 1 PR を明文にするのは手順 4b | 4b | 未 |
 | O4 | 1 タスクに 1 つの記録を持ち、人間の答えは原文と時刻で残す。`/clear` の後は記録だけで続けられる | `.claude/rules/tasks.md` | — | 有効 |
-| O5 | 区切りは、文脈の使用量で知らせて止める。引き継ぎの手順は 1 通りにする | `context-checkpoint` | 6 | 未 |
+| O5 | 区切りは、文脈の使用量で知らせて止める (今の `suggest-compact` は助言だけ)。引き継ぎの手順は 1 通りにする | `context-checkpoint` | 6 | 未 |
 | O6 | Orca (複数のセッションと worktree を並べて動かす外部のアプリ) との連携 `lanes.sh` は任意の部品。無くても流れは成り立つ | Orca の無い環境で 1 回通す | 6 | 未 |
 | O7 | worker の名前と起動コマンドは 1 か所にだけ書く | レビュー | 4b | 未 |
 | O8 | Codex 用の設定 (`.codex/`、`.agents/`) を残し、Claude 用と同じ PR で直す | `tests/harness-parity.test.sh` とレビュー | — | 有効 |
@@ -90,17 +90,17 @@
 
 足す → 切り替える → 消す の順。どこで止めても `main` が使える。
 
-| 手順 | 中身 | 有効になる項目 |
-|---|---|---|
-| 0 | ADR 0014 とこの仕様書 | D1、D2 |
-| 1 | `check.sh` | E7 |
-| 2 | 守りの強化。hook のすり抜けと誤検知、`gh pr create --head` で別の枝を指した場合の扱いも決める | D3 |
-| 3 | `verify.sh`、`verify` skill、`verify-gate` (始めは知らせるだけ)、レビューの観点「証拠の質」 | E1〜E6、R6 |
-| 4a | 承認の一覧と merge の切り替え | A1〜A3 |
-| 4b | `spec-change`、計画のひな形、差分レビューの切り替え、体制の明文化、`AGENTS.md` からこの文書への案内。仕様書として `docs/spec.md` しか見ない skill と agent も、`docs/specs/` を見るように直す | S1、S2、O3、O7、O9、R1〜R3 |
-| 5 | TDD とミューテーションテストを消し、参照を直す。すべての変更にテストを求める決まり (`AGENTS.md`、`.claude/rules/comments.md`、レビューの観点と Blocking の基準、Codex・Cursor 用の同じ記述) も直す | T1〜T3 |
-| 6 | `context-checkpoint` と、任意の `lanes.sh` | O5、O6 |
-| 7 | README と導入ガイド。新規プロジェクトで計画から merge まで 1 回通す | — |
+| 手順 | 中身 | 有効になる項目 | 置き換わる古い ADR の決定 |
+|---|---|---|---|
+| 0 | ADR 0014 とこの仕様書 | D1、D2 | — |
+| 1 | `check.sh` | E7 | — |
+| 2 | 守りの強化。hook のすり抜けと誤検知、`gh pr create --head` で別の枝を指した場合の扱いも決める | D3 | — |
+| 3 | `verify.sh`、`verify` skill、`verify-gate` (始めは知らせるだけ)、レビューの観点「証拠の質」 | E1〜E6、R6 | 0002 §4・§5 (検査に証拠を足す) |
+| 4a | 承認の一覧と merge の切り替え | A1〜A3 | — |
+| 4b | `spec-change`、計画のひな形、差分レビューの切り替え、体制の明文化、`AGENTS.md` からこの文書への案内。仕様書として `docs/spec.md` しか見ない skill と agent も、`docs/specs/` を見るように直す | S1、S2、O3、O7、O9、R1〜R3 | 0002 §4・§5 (計画に仕様の変え方を足す)、0004 §3 |
+| 5 | TDD とミューテーションテストを消し、参照を直す。すべての変更にテストを求める決まり (`AGENTS.md`、`.claude/rules/comments.md`、レビューの観点と Blocking の基準、Codex・Cursor 用の同じ記述) も直す | T1〜T3 | 0002 §2、0002 §4・§5 (TDD を外す)、0003 §2、0004 §1 |
+| 6 | `context-checkpoint` と、任意の `lanes.sh` | O5、O6 | 0003 §1・§3・§4・§5 (`suggest-compact`) |
+| 7 | README と導入ガイド。新規プロジェクトで計画から merge まで 1 回通す | — | — |
 
 ## まだ決めていないこと
 
