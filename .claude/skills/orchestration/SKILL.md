@@ -71,14 +71,18 @@ cd <パス> && claude --name <id>
 
 ## `/clear` の前と後
 
-- **レーンの前**: commit → 再開メモを書く (`/handoff` の手順 1〜5) → worker・subagent・背景の作業が無いことを見る → PM に「区切り OK」と記録のパスを送る → 番を終える。残っていれば「作業中」と送り、終わってからやり直す。区切る所は、承認待ち・PR・`context-checkpoint` の知らせ。ユーザの答えの原文と時刻は「承認」の節に書く。
+- **レーンの前** (区切る所は、承認待ち・PR・`context-checkpoint` の知らせ):
+  1. hook に止められた続きで git に入るファイルを触ったか、`stop-check` が赤だったなら、**commit の前に** `bash scripts/check.sh worktree` を通す。赤のままなら「区切り OK」を送らず、赤と報告する
+  2. commit する
+  3. 再開メモを書く (`/handoff` の手順 1〜5)。ユーザの答えの原文と時刻は「承認」の節に書く
+  4. worker・subagent・背景の作業が無いことを見て、PM に「区切り OK」と記録のパスを送り、番を終える。残っていれば「作業中」と送り、終わってからやり直す
 - **PM がレーンに打つ**: 打つのは `/clear` の 1 語だけ。ほかの文は端末に打たず、メッセージで送る。次が全部そろったときだけ:
   1. 「区切り OK」が届き、その後に別の番が始まっていない
   2. 再開メモが、その区切りで更新されている (ファイルの時刻と中身)
-  3. 打つ先の端末が、そのレーンの worktree の物 (`orca terminal list --worktree path:<worktree> --json` から引く)
+  3. 打つ先の端末が、そのレーンの worktree の物 (`orca terminal list --worktree path:<worktree> --json` から引く)。2 つ以上あれば、起動時の `--title <id>` と画面で、その Claude の端末 1 つに絞る。絞れなければ打たない
   4. 番が終わっていて (`orca terminal wait --terminal <端末> --for tui-idle --timeout-ms 60000`)、入力欄が空で、権限の確認が出ていない
   5. 背景の作業が無い (レーンの申告と、画面)
-- 打つ直前に `orca terminal read --terminal <端末> --screen --json` で 4 と 5 を見直し、`orca terminal send --terminal <端末> --text "/clear" --enter`
+- 打つ直前に `orca terminal read --terminal <端末> --screen --json` で 4 と 5 を見直し、`orca terminal send --terminal <端末> --text "/clear" --enter`。この 2 つの間に別の操作を挟まない。打った後にもう一度画面を読み、`/clear` が効いていなければ、続けて打たず人間に渡す
 - 権限の確認 (`agent_prompt_blocked`) が出ていたら何も打たず、人間に渡す。1 つでもそろわなければ打たない
 - **再開**: ListAgents でレーンの名前が残っているかを見て、「`tasks/<id>-notes.md` の再開メモから続けて」と、承認の原文・待っていた返事を 1 通で送る。名前が消えていたら `orca orchestration send` で端末宛に送る。「作業中」のまま進まなければ PM から促す
 - PM 自身の `/clear` は人間が打つ。Orca が無いときは、レーンの `/clear` も人間が打つ

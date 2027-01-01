@@ -44,7 +44,7 @@
 | O3 | 1 タスク = 1 PR = 1 squash commit | `/land-task` (squash merge は既に行っている)。1 タスク = 1 PR を明文にするのは手順 4b | 4b | 未 |
 | O4 | 1 タスクに 1 つの記録を持ち、人間の答えは原文と時刻で残す。`/clear` の後は記録だけで続けられる | `.claude/rules/tasks.md` | — | 有効 |
 | O5 | 区切りは、文脈の使用量で知らせ、番の終わりで 1 回止める。Codex では途中の知らせだけにする。引き継ぎは記録の再開メモ 1 つにする | `context-checkpoint` とそのテスト、`/handoff` | 6 | 有効 |
-| O6 | Orca (複数のセッションと worktree を並べて動かす外部のアプリ) との連携 `lanes.sh` は任意の部品。無くても流れは成り立つ | `lanes.sh` のテスト (Orca あり・なし・止まっている) | 6 | 有効 |
+| O6 | Orca (複数のセッションと worktree を並べて動かす外部のアプリ) との連携 `lanes.sh` は任意の部品。無くても流れは成り立つ | `lanes.sh` のテスト (Orca あり・なし・止まっている)。Orca なしの手順 (`orchestration` skill) はレビューで見る | 6 | 有効 |
 | O7 | worker の名前と起動コマンドは 1 か所にだけ書く | レビュー | 4b | 未 |
 | O8 | Codex 用の設定 (`.codex/`、`.agents/`) を残し、Claude 用と同じ PR で直す | `tests/harness-parity.test.sh` とレビュー | — | 有効 |
 | O9 | どの実装 worker も、main のチェックアウトではなく worktree で作業する | `scripts/grok-worker.sh` (Grok は既に確かめている)。ほかの worker は手順 4b で決まりにする | 4b | 未 |
