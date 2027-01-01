@@ -22,12 +22,12 @@ developer_instructions = """
 
 優先度の高い順 (該当する scope のみ実施):
 
-1. **ADR の整合** — 設計判断を伴う変更 (新規モジュール / アーキテクチャ変更 / 公開 API) に対応する ADR が更新 / 追加されているか
+1. **ADR の整合** — 設計判断を伴う変更 (新規モジュール / アーキテクチャ変更 / 公開 API) に対応する ADR が更新 / 追加されているか。既存 ADR を引用するなら、その ADR が現状コードと整合しているか
 2. **spec との整合** — `docs/spec.md` の該当セクションと実装が一致しているか
-3. **常時ルール違反** — `AGENTS.md` / `CLAUDE.md` / `.claude/rules/*.md` の制約 (50 行制限、`.env*` 編集禁止、no `--no-verify` 等) に違反していないか
+3. **常時ルール違反** — `AGENTS.md` / `CLAUDE.md` / `.claude/rules/*.md` の制約 (50 行制限、`.env*` 編集禁止、no `--no-verify` 等) に違反していないか。ADR の書き方は観点 6 で見る
 4. **public API / コマンド docs** — 公開 I/F の変更に対応する README / docstring / `--help` 更新があるか
 5. **コメントの WHY 品質** — コメントが WHY を語っているか、WHAT の再説や現タスク参照になっていないか
-6. **ADR の Last-validated** — 既存 ADR を引用するなら、その ADR が現状コードと整合している前提が崩れていないか
+6. **ADR の書き方** — 差分が足す ADR と、差分が変えた ADR の行が、`.claude/rules/adr.md` に沿っているか (無ければ skip)。変えていない行は指摘しない。書き方の指摘は Suggestion まで
 
 ## Process
 

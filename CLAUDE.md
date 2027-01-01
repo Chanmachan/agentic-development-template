@@ -35,7 +35,7 @@ See: @AGENTS.md
 - `.agents/skills/` — `fix-review`, `handoff`, `land-task`, `multi-review`, `review-cycle`, `verify`, `verify-guide` (Codex workflow / オンデマンドロード)
 - `.claude/agents/` — `planner`, `code-reviewer`, `investigator`, `enumerator` (委譲時にロード)
 - `.claude/commands/` — `/fix-review`, `/review-cycle`, `/tacit-review`, `/multi-review`, `/handoff`, `/land-task`, `/verify-guide`, `/weekly-progress`, `/focus`
-- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`pitfalls-<domain>.md` だけ `paths` 付き。セッション開始時に 5 本を一読 (未完タスクの確認は上記 Task tracking の明示指示)。
+- `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`adr.md` と `pitfalls-<domain>.md` は `paths` 付き。セッション開始時に 5 本を一読 (未完タスクの確認は上記 Task tracking の明示指示)。
 
 ## Hook profiles and contexts
 
