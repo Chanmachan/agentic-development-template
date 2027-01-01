@@ -109,7 +109,7 @@ git cat-file blob origin/main:scripts/check-push.sh | bash -s -- <sha>
 
 - `human`: 人間が承認する
 - `pm`: PM が、読み手の答えの理由と自分の指名の原文を記録に書いてから merge し、人間に事後報告する。main のチェックアウトで行う (PR の枝では、手順書も PR の版になるため)。次のときは `pm` でも人間が承認する
-  - 保護ファイルか、決まりのファイル (`.claude/`・`.agents/`・`.codex/`・`.cursor/`・`.github/`・`scripts/`・`contexts/`・`AGENTS.md`・`CLAUDE.md`・`CLAUDE.local.md`・`.gitignore`・`Makefile`・`.grok`・`.envrc`・`.mcp.json`・この文書) を変える PR。`.claude/`・`.agents/`・`.codex/`・`.cursor/` と、`AGENTS.md` から `.mcp.json` までは、下の階層の物も含む
+  - 保護ファイルか、決まりのファイル (`.claude/`・`.agents/`・`.codex/`・`.cursor/`・`.github/`・`scripts/`・`contexts/`・`AGENTS.md`・`CLAUDE.md`・`CLAUDE.local.md`・`.gitignore`・`Makefile`・`GNUmakefile`・`.grok`・`.envrc`・`.mcp.json`・この文書) を変える PR。`.claude/`・`.agents/`・`.codex/`・`.cursor/` と、`AGENTS.md` から `.mcp.json` までは、下の階層の物も含む
   - 記録の `承認の一覧` が `当たる` か、行が無い PR
   - 実際に動かした証拠が無い PR (E1 が証拠を求めない変更を除く)
   - PM が自分で作ったか実装した PR と、PM のいないセッションの PR
