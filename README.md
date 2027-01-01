@@ -130,7 +130,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │       ├── post-lint.sh       # Auto-lint after every file edit (PostToolUse)
 │       │                      # ★ Edit this to match your language
 │       ├── stop-check.sh      # Block completion once per response if scripts/check.sh worktree fails (Stop)
-│       ├── git-guard.sh       # Block main commits / skipped git hooks / force-push at main / PR body signatures (PreToolUse:Bash)
+│       ├── git-guard.sh       # Block main commits / skipped git hooks / force-push at main / pushes with secrets or private names / PR body signatures (PreToolUse:Bash)
 │       ├── protect-shell.sh   # Block shell commands that name secrets; ask or block on writes to protected files (PreToolUse:Bash)
 │       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart (all profiles, see ADR 0009)
 │       └── suggest-compact.mjs # Suggest /clear when context fills (standard and strict)
@@ -171,6 +171,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── scripts/
 │   ├── check.sh             # ★ The one entry point for project checks, harness tests, and shellcheck (ADR 0015)
+│   ├── check-push.sh        # Looks for secrets and private names in the commits about to be pushed
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
 │   ├── grok-worker.sh       # Launch the default implementation worker (Grok Build) and check what it changed
@@ -181,7 +182,8 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── smoke-verify.sh      # End-to-end check of verify.sh run and the evidence gate (disposable repo)
 │   ├── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
 │   ├── lib/shell-scan.sh    # Reads shell commands for git-guard and protect-shell (ADR 0016)
-│   └── lib/verify-gate.sh   # Evidence lookup for git-guard on gh pr create
+│   ├── lib/verify-gate.sh   # Evidence lookup for git-guard on gh pr create
+│   └── lib/merge-approver.sh # Tells /land-task who approves a merge (setting: .claude/merge-approver.conf)
 │
 ├── src/                   # Your application code — add this once you start building
 └── tests/                 # Test code, incl. protect-config.test.sh and harness-parity.test.sh (drift gate, ADR 0008)
@@ -199,7 +201,7 @@ These run automatically when the configured agent writes code:
 | Before config file edit (PreToolUse) | Blocks changes to configs, secrets, lockfiles, and version pins via the shared `scripts/lib/protected.sh` classification (ADR 0008). `*.example` / `*.sample` / `*.template` are allowlisted |
 | On completion (Stop) | Runs `scripts/check.sh worktree` on the uncommitted changes. If it fails, the agent is sent back to fix it once per response (Cursor: twice by default); after that the session can end even if the check still fails. Project files run the language's checks (see "Configure hooks for your language"); harness files run shellcheck and the tests that name them; docs-only changes run nothing. It fails after 540 seconds in total. If the language cannot be detected, it blocks and explains what to do |
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
-| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1`. On `gh pr create` it also looks for evidence recorded by `scripts/verify.sh` for the PR's commit: missing evidence only produces a warning, while a `--head` branch that is missing or differs between local and GitHub is blocked |
+| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1`. Before `git push` it runs `scripts/check-push.sh` on the commits the remote does not have yet, and blocks the push if they contain a secret or a private name (see "Check before a push"). On `gh pr create` it also looks for evidence recorded by `scripts/verify.sh` for the PR's commit: missing evidence only produces a warning, while a `--head` branch that is missing or differs between local and GitHub is blocked |
 | Before a Bash tool call (PreToolUse) | `protect-shell` blocks any command that names a secret file (`cat .env`, `bash -c 'cat .env'`), even one that only mentions the name; commit messages and `gh` titles and bodies are exempt. For a command that writes to a protected file, Claude Code asks you first, and Codex and Grok block. Cursor's own hook covers secret files only. Allow it only to apply a change you have already approved. See ADR 0016 |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
 | Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` (and `codex --codex-run-as-apply-patch`) run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. This guards against misuse and is not a boundary — see "Known limits" below |
@@ -236,6 +238,27 @@ gh api --method POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/ma
 Then confirm that a direct push to `main` is refused. From that point a commit made with `ALLOW_MAIN_COMMIT=1` cannot be pushed directly either. If you rename a CI job, change the ruleset too, or pull requests wait forever. A pull request can also change the CI jobs it is checked by, so read changes under `.github/` before you merge. Whether rulesets work on a private repository depends on your GitHub plan.
 
 ---
+
+### Check before a push
+
+A pushed commit cannot be taken back, so `scripts/check-push.sh` looks for secrets (private keys and common token formats) and for names you do not want to publish. It reads added lines, new paths, commit messages, and the branch name, in every commit of the range. It prints only the kind and the place of a hit, never the text. `git-guard` runs it on every `git push` an agent makes.
+
+Write the private names, such as client names, in `tasks/reference/private-names.txt` in the main checkout: one per line, case-insensitive, `#` for comments. The file is not tracked by git, so **each clone needs its own**; the worktrees of a clone share it. If you have no names to list, leave one comment line:
+
+```bash
+mkdir -p tasks/reference
+echo '# no private names' > tasks/reference/private-names.txt
+```
+
+Without the file, a push to a public repository, or to one that `gh` cannot confirm as private, is blocked. A push to a private repository is checked for secrets only. The file is protected, so an agent cannot empty it on its own. If a hit is fine to publish, push from your own terminal.
+
+Write the push as a command of its own, with the remote and branch names spelled out. `git commit … && git push`, `git push origin "$BRANCH"`, and `git push --all` are blocked, because the hook runs before the line does and cannot tell what would be pushed.
+
+### Choose who approves a merge
+
+`.claude/merge-approver.conf` holds one word. `human` (the default) means that you approve every merge. `pm` lets the session you named as the PM merge ordinary pull requests through `/land-task` and report to you afterwards.
+
+To switch, change the word in a pull request and merge it yourself. Only the version on `origin/main` counts, so a pull request cannot approve itself. Even with `pm`, you still approve pull requests that touch protected files or the rules and scripts of this harness, that fall under the approval list, or that have no evidence. The list and the conditions are in `docs/specs/dev-flow.md`, chapter 4. This is a written procedure, not a lock: running `gh pr merge` directly bypasses it.
 
 ## Hook Profiles
 
@@ -303,7 +326,8 @@ Two things to know when changing `.codex/hooks.json`:
 - Without `jq`, protect-config blocks every edit and git-guard and protect-shell block every shell command on Claude Code and Codex (exit 2; to recover, install `jq` from a normal terminal), while the Cursor protect-config lets everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
 - `protect-shell` and `git-guard` catch slips, not someone working around them. They read the command text:
   - **Not seen by `protect-shell`:** a name hidden behind a glob or a variable (`.en?`), `grep -r`, writes made inside a program (`python3`) or by tools it does not know as writers (`git apply`, `patch`, `curl -o`, `wget -O`, `tar -C`, `find -delete`), some relative paths after `cd`, a folder reached through a glob in the middle (`rm .claude/*/x.sh`), writes behind `xargs`, and here-doc text that is not fed directly to a shell or a script interpreter (`cat <<EOF | bash` counts as text, and so does a `$(…)` inside that text).
-  - **Not seen by `git-guard`:** git run inside `bash -c '…'`, `eval`, `xargs`, `cat <<EOF | bash`, a `case` branch, or a substitution in another command (`echo "$(git commit …)"`, `A=$(git push …) ls`); a commit on `main` from a feature worktree when the folder is a variable or `--git-dir` (`git -C "$M" commit`), or after `git checkout main &&` in the same command; `git push -f --all` from a feature branch; and `ALLOW_MAIN_COMMIT=1` counts even when it only appears in the commit message.
+  - **Not seen by `git-guard`:** git run inside `bash -c '…'`, `eval`, `xargs`, `cat <<EOF | bash`, a `case` branch, or a substitution in another command (`echo "$(git commit …)"`, `A=$(git push …) ls`); a commit on `main` from a feature worktree when the folder is a variable or `--git-dir` (`git -C "$M" commit`), or after `git checkout main &&` in the same command; `git push -f --all` from a feature branch; and `ALLOW_MAIN_COMMIT=1` counts even when it only appears in the commit message. The check before a push has the same blind spots, and it does not run for Cursor, for your own terminal, with `HOOK_PROFILE=minimal`, or for tools that push by themselves (`gh repo create --push`).
+  - **Not found by `check-push.sh`:** secret formats it does not know, names missing from your list, author names and emails, and text in UTF-16 files. It can also report a public line again when a commit or a merge moves it. Submodules and worktrees of a bare repository are not supported. A commit pushed to a private repository without the list is not checked again if you make the repository public later.
   - **Blocked needlessly:** a command that only names a secret file (`test -f .env`, `rg "id_rsa" scripts`), `cd "$W" && git commit` run from `main` (write the path out), a commit in a repository that the same command creates, whole-folder writes at the repository root or into `scripts/` (`git checkout .`, `cp docs/*.md .`), and writes to a copy in a temp folder that has the same name as a protected file.
 - `protect-shell` asks only when the hook input shows that Claude Code is calling, because Codex runs the command when a hook answers "ask". A Claude Code with a changed `CLAUDE_CONFIG_DIR` is not recognized and gets a block. `scripts/grok-worker.sh` sets `GUARD_ASK=never`, which always turns the question into a block. In `claude -p` nobody can answer, so asking means refusing.
 - Claude Code reads hooks from the `.claude/settings.json` of the folder it was started in. Started in a subfolder, it does not load these guards.
@@ -448,6 +472,7 @@ Files you **must** edit:
 - [ ] `docs/adr/000*-*.md` — Record your tech stack decisions
 - [ ] `scripts/check.sh` — Confirm it detects your language; if not, add a root `Makefile` with a real `test:` target
 - [ ] `.github/workflows/ci.yml` — Add the steps that install your language's tools to the `checks` job
+- [ ] `tasks/reference/private-names.txt` — List the names that must not be published (see "Check before a push")
 - [ ] `.github/rulesets/main.json` — Import it into GitHub (see "Protect `main` on GitHub")
 - [ ] `.claude/hooks/post-lint.sh` / `.codex/hooks/post-lint.sh` — Uncomment the block for your language
 - [ ] `tasks/<id>-todo.md` + `tasks/tasks.jsonl` — Add your first task (see `.claude/rules/tasks.md`)
@@ -463,6 +488,8 @@ Files you should **not** change (they are the guardrails themselves):
 - `.claude/hooks/stop-check.sh` / `.codex/hooks/stop-check.sh`
 - `scripts/lib/protected.sh` / `scripts/lib/shell-scan.sh`
 - `scripts/check.sh` (except to add or change a language's commands)
+- `scripts/check-push.sh`
+- `scripts/lib/merge-approver.sh` / `.claude/merge-approver.conf` (except to switch the approver yourself)
 - `scripts/check-doc-health.sh`
 
 ---
