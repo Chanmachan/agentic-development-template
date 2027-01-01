@@ -31,7 +31,7 @@
 
 ## Lifecycle
 
-1. Work may start (`docs/specs/dev-flow.md` chapter 4) → write the `承認の一覧` line in the notes, quote the approval if one was needed, add a `planned` or `in_progress` line.
+1. Write the `承認の一覧` line in the notes during plan review, and quote the approval if one is needed. Once work may start (`docs/specs/dev-flow.md` chapter 4), add a `planned` or `in_progress` line.
 2. Branch cut → `in_progress` + `branch`. PR opened → `review` + `pr`. Stuck → `blocked` + the reason in `note`.
 3. MERGED → write `tasks/done/<id>.md` with the full plan and notes and reopen it to check, then set `done` in the registry, then remove the todo and notes unless another unfinished line points at that todo, remove the task's own briefs, and set `todo` to `null` (`land-task` skill).
 

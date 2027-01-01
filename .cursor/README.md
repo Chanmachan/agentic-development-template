@@ -37,6 +37,7 @@ Grok が既定で使うのは `.cursor/rules/` だけです(フックは下の�
      docs だけの変更では、CI の `checks` は skip される。
    - commit-msg の検査は CI には無い。`--no-verify`(規約で禁止)や lefthook を通さない git クライアントでの
      commit はこの検査を素通りする。
+   - push の前の秘密と固有名の検査は Cursor では動かないので、公開の repo へ push する前に `docs/specs/dev-flow.md` の 4 章の検査を自分で実行する。
 5. **レビュー対応・merge・archive**: 従来どおり Claude/Codex 側で(`/fix-review`、`tasks.jsonl` 更新)。
 
 ---
