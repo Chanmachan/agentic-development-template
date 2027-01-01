@@ -110,6 +110,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── .github/
 │   ├── workflows/ci.yml   # CI: doc-health and scripts/check.sh all (see ADR 0007, 0015)
+│   ├── rulesets/main.json # Branch protection to import into GitHub (see "Protect main on GitHub")
 │   ├── dependabot.yml     # Weekly github-actions dependency updates
 │   └── pull_request_template.md
 │
@@ -129,7 +130,8 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │       ├── post-lint.sh       # Auto-lint after every file edit (PostToolUse)
 │       │                      # ★ Edit this to match your language
 │       ├── stop-check.sh      # Block completion once per response if scripts/check.sh worktree fails (Stop)
-│       ├── git-guard.sh      # Block main commits / --no-verify / force-push at main / PR body signatures (PreToolUse:Bash)
+│       ├── git-guard.sh       # Block main commits / skipped git hooks / force-push at main / PR body signatures (PreToolUse:Bash)
+│       ├── protect-shell.sh   # Block shell commands that name secrets; ask or block on writes to protected files (PreToolUse:Bash)
 │       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart (all profiles, see ADR 0009)
 │       └── suggest-compact.mjs # Suggest /clear when context fills (standard and strict)
 │
@@ -175,7 +177,8 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
-│   └── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
+│   ├── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
+│   └── lib/shell-scan.sh    # Reads shell commands for git-guard and protect-shell (ADR 0016)
 │
 ├── src/                   # Your application code — add this once you start building
 └── tests/                 # Test code, incl. protect-config.test.sh and harness-parity.test.sh (drift gate, ADR 0008)
@@ -193,7 +196,8 @@ These run automatically when the configured agent writes code:
 | Before config file edit (PreToolUse) | Blocks changes to configs, secrets, lockfiles, and version pins via the shared `scripts/lib/protected.sh` classification (ADR 0008). `*.example` / `*.sample` / `*.template` are allowlisted |
 | On completion (Stop) | Runs `scripts/check.sh worktree` on the uncommitted changes. If it fails, the agent is sent back to fix it once per response (Cursor: twice by default); after that the session can end even if the check still fails. Project files run the language's checks (see "Configure hooks for your language"); harness files run shellcheck and the tests that name them; docs-only changes run nothing. It fails after 540 seconds in total. If the language cannot be detected, it blocks and explains what to do |
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
-| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, `--no-verify`, and force-pushes at `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
+| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
+| Before a Bash tool call (PreToolUse) | `protect-shell` blocks any command that names a secret file (`cat .env`, `bash -c 'cat .env'`), even one that only mentions the name; commit messages and `gh` titles and bodies are exempt. For a command that writes to a protected file, Claude Code asks you first and every other harness blocks. Allow it only to apply a change you have already approved. See ADR 0016 |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
 | Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` (and `codex --codex-run-as-apply-patch`) run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. This guards against misuse and is not a boundary — see "Known limits" below |
 | Before commit (Lefthook `pre-commit`) | `bash scripts/check.sh staged`: doc-health every time, plus shellcheck for staged harness files and lint for staged project files. An undetected language only warns here, and a project detected through its `Makefile` skips lint |
@@ -218,6 +222,16 @@ These run automatically when the configured agent writes code:
 
 This is a language-agnostic template with no application code yet, so CI only covers the template's own testable surface. Once project files are tracked, `checks` also runs the language's checks, and stays red until you add the steps that install your language's tools to that job (see the Checklist below). See ADR 0007 and ADR 0015 for the rationale.
 
+### Protect `main` on GitHub
+
+The local guards only see commands an agent runs. The protection that holds is a ruleset on GitHub. `.github/rulesets/main.json` requires a pull request (no approvals, so that a solo maintainer can merge their own) and the `Checks` and `Doc Health` jobs, and forbids force-pushing and deleting the default branch. GitHub does not read the file by itself; import it once per repository, under Settings → Rules → Rulesets → New ruleset → Import a ruleset, or with:
+
+```bash
+gh api --method POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/main.json
+```
+
+Then confirm that a direct push to `main` is refused. From that point a commit made with `ALLOW_MAIN_COMMIT=1` cannot be pushed directly either. If you rename a CI job, change the ruleset too, or pull requests wait forever. Whether rulesets work on a private repository depends on your GitHub plan.
+
 ---
 
 ## Hook Profiles
@@ -227,7 +241,7 @@ Hooks are gated by `HOOK_PROFILE` (default `standard`). Set it per session to di
 | Profile | Active hooks | Use when |
 |---------|--------------|----------|
 | `minimal` | post-lint | Prototyping, demos, external repos |
-| `standard` (default) | post-lint, protect-config, stop-check, suggest-compact, git-guard | Day-to-day development |
+| `standard` (default) | post-lint, protect-config, protect-shell, stop-check, suggest-compact, git-guard | Day-to-day development |
 | `strict` | all of standard (+ future hooks) | Pre-release, hardening branches |
 
 The SessionStart `tasks/` setup runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile.
@@ -264,9 +278,9 @@ node scripts/ctx-now.mjs
 
 Claude Code hooks in `.claude/settings.json` invoke scripts via `$CLAUDE_PROJECT_DIR` (absolute). Codex hooks in `.codex/hooks.json` build paths with `git rev-parse --show-toplevel`. Either way, hooks keep working when the session `cd`s into a subdirectory. `stop-check` resolves the repo/worktree root the same way, then runs that checkout's `scripts/check.sh`. If it has none, the copy next to the hook is used; if neither exists, it blocks.
 
-On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config** and **git-guard** also stops the tool when the hook itself fails: any non-zero exit other than 2, a timeout, or a script that cannot start. How older Claude Code versions treat unknown keys is unverified. **Recovery:** if a guard hook is missing or broken, fix the hook file from a normal terminal (or restore from git); broken **git-guard** can block all Bash tools, and broken **protect-config** can block Write/Edit.
+On Claude Code **v2.1.295+**, `onFailure: "block"` on **protect-config**, **protect-shell**, and **git-guard** also stops the tool when the hook itself fails: any non-zero exit other than 2, a timeout, or a script that cannot start. How older Claude Code versions treat unknown keys is unverified. **Recovery:** if a guard hook is missing or broken, fix the hook file from a normal terminal (or restore from git); a broken **git-guard** or **protect-shell** can block all Bash tools, and broken **protect-config** can block Write/Edit.
 
-The same two guards carry `onFailure: "block"` on **Codex**, where `protect-config` also runs before shell commands: if either script is missing or broken, shell commands stop, and a broken `protect-config` stops edits too. How older Codex versions treat `onFailure` has not been measured. **Recovery**, from a normal terminal:
+The same three guards carry `onFailure: "block"` on **Codex**, where `protect-config` also runs before shell commands: if any of these scripts is missing or broken, shell commands stop, and a broken `protect-config` stops edits too. How older Codex versions treat `onFailure`, and what Codex does when a guard runs out of time, have not been measured. **Recovery**, from a normal terminal:
 
 ```bash
 git checkout <ref> -- .claude/hooks .codex/hooks scripts/lib
@@ -277,17 +291,23 @@ This overwrites uncommitted changes under those paths, and git cannot bring them
 Two things to know when changing `.codex/hooks.json`:
 
 - Codex asks for the hooks to be reviewed again (`/hooks`) after the file changes.
-- In a linked worktree, Codex uses the main checkout's `.codex/hooks.json`, so a wiring change on a worktree branch has no effect until it reaches the main checkout.
+- In a linked worktree, Codex uses the main checkout's `.codex/hooks.json`, so a wiring change on a worktree branch has no effect until it reaches the main checkout. The scripts themselves come from the worktree: when the main checkout wires a new guard, a worktree on an older branch does not have that script, and its shell commands are expected to stop (not measured). Bring the branch up to date with `main` first.
 
 `$CLAUDE_PROJECT_DIR` points at where the session started, not necessarily the active worktree — editing hooks on a worktree branch does not change which copy runs until you start a new session from that worktree.
 
 **Known limits:**
 
-- Without `jq`, protect-config (Claude / Codex) blocks every edit, and on Codex any shell command that contains `apply_patch`, `applypatch`, `codex-run-as-apply-patch`, or `*** Begin Patch` (exit 2; to recover, install `jq` from a normal terminal; other shell commands still run), while git-guard (even with `onFailure: "block"`) and the Cursor protect-config let everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
+- Without `jq`, protect-config blocks every edit and git-guard and protect-shell block every shell command on Claude Code and Codex (exit 2; to recover, install `jq` from a normal terminal), while the Cursor protect-config lets everything through (exit 0), and `stop-check` cannot report failures (exit 127, no block decision).
+- `protect-shell` and `git-guard` catch slips, not someone working around them. They read the command text:
+  - **Not seen by `protect-shell`:** a split or hidden name (`.e"n"v`, `.en?`), `grep -r`, writes made inside a program (`python3`) or by `git apply`, some relative paths after `cd`, a folder reached through a glob in the middle (`rm .claude/*/x.sh`), commands behind `xargs` or `timeout`, and here-doc text that is not fed directly to a shell or a script interpreter (`cat <<EOF | bash` counts as text).
+  - **Not seen by `git-guard`:** git run inside `bash -c '…'`, `xargs`, `cat <<EOF | bash`, or a substitution in another command's argument (`echo "$(git commit …)"`); `git push -f --all` from a feature branch; and `ALLOW_MAIN_COMMIT=1` counts even when it only appears in the commit message.
+  - **Blocked needlessly:** a command that only names a secret file (`test -f .env`, `rg "id_rsa" scripts`), `cd "$W" && git commit` run from `main` (write the path out), a commit in a repository that the same command creates, and writes to a copy in a temp folder that has the same name as a protected file.
+- `protect-shell` asks only when the hook input shows that Claude Code is calling, because Codex runs the command when a hook answers "ask". A Claude Code with a changed `CLAUDE_CONFIG_DIR` is not recognized and gets a block. In `claude -p` nobody can answer, so asking means refusing.
+- Claude Code reads hooks from the `.claude/settings.json` of the folder it was started in. Started in a subfolder, it does not load these guards.
 - The shell check for `apply_patch` on Codex guards against misuse and is not a boundary: a shell can write files in many other ways. It reads the command text without parsing quotes, so it errs in both directions:
   - **Not seen:** `bash -c 'apply_patch …'`, `eval`, and `xargs`; quotes or a JSON escape inside the word (`apply_"patch"`, `apply\u005fpatch`); a quoted prefix (`"env" apply_patch`); a path containing spaces (`"/opt/my tools/apply_patch"`); a prefix whose option takes a value (`sudo -u root apply_patch`); other prefixes (`timeout`, `nice`, `stdbuf`, `setsid`, `builtin`, `coproc`); a leading redirect (`<p.txt apply_patch`).
   - **Blocked needlessly:** `rg "tool_name|apply_patch"`, `command -v apply_patch`, and a commit message or here-doc with a line that starts with `apply_patch`. Reword the command, or run it from a normal terminal.
-- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). `onFailure: "block"` on the two guards then stops shell commands and edits, so start Codex from a checkout that has the hooks. Older Codex versions have not been measured.
+- Codex hooks do not start outside a git repository, or when the session cwd is inside a submodule that has no `.codex/hooks/` of its own: the script path does not resolve (exit 127, or 1 for the `node` hook). `onFailure: "block"` on the three guards then stops shell commands and edits, so start Codex from a checkout that has the hooks. Older Codex versions have not been measured.
 - `scripts/check.sh` looks for `Makefile` / `package.json` etc. only at the repo root. If manifests exist only in subfolders, or the language is not one it knows, changed project files fail the check; add a root `Makefile` whose `test:` target runs your real tests. It cannot tell an empty `test:` target from a real one.
 - `stop-check` only looks at uncommitted changes, and for harness files it only runs the tests that name them. CI runs everything.
 - `check.sh worktree` fails once its checks have taken 540 seconds in total, and names the check it stopped and the ones it did not run. Claude Code and Codex cut a stop hook off at about 600 seconds and let the session end without a word, so the script gives up first. If you set the hook's `timeout` below 540 seconds, a slow check still passes silently. In a project whose checks take longer than that, every stop is blocked once. What Cursor does when its stop hook runs out of time has not been measured.
@@ -417,6 +437,7 @@ Files you **must** edit:
 - [ ] `docs/adr/000*-*.md` — Record your tech stack decisions
 - [ ] `scripts/check.sh` — Confirm it detects your language; if not, add a root `Makefile` with a real `test:` target
 - [ ] `.github/workflows/ci.yml` — Add the steps that install your language's tools to the `checks` job
+- [ ] `.github/rulesets/main.json` — Import it into GitHub (see "Protect `main` on GitHub")
 - [ ] `.claude/hooks/post-lint.sh` / `.codex/hooks/post-lint.sh` — Uncomment the block for your language
 - [ ] `tasks/<id>-todo.md` + `tasks/tasks.jsonl` — Add your first task (see `.claude/rules/tasks.md`)
 - [ ] `AGENTS.md` — Add project-specific rules if needed (keep under 50 lines)
@@ -426,8 +447,10 @@ Files you should **not** change (they are the guardrails themselves):
 - `.claude/settings.json`
 - `.codex/hooks.json`
 - `.claude/hooks/protect-config.sh` / `.codex/hooks/protect-config.sh`
+- `.claude/hooks/protect-shell.sh` / `.codex/hooks/protect-shell.sh`
+- `.claude/hooks/git-guard.sh` / `.codex/hooks/git-guard.sh`
 - `.claude/hooks/stop-check.sh` / `.codex/hooks/stop-check.sh`
-- `scripts/lib/protected.sh`
+- `scripts/lib/protected.sh` / `scripts/lib/shell-scan.sh`
 - `scripts/check.sh` (except to add or change a language's commands)
 - `scripts/check-doc-health.sh`
 

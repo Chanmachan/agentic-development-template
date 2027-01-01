@@ -24,7 +24,7 @@
 | subagents | `.claude/agents/` | `~/.claude/agents/` |
 | 計画・台帳 (`tasks/`) | — | `tasks/` を exclude。worktree へは symlink (`scripts/sync-local-docs.sh` の方式) |
 | 個人の補助スクリプト | `scripts/` | リポジトリの外に置くか、分岐元にだけ置いて `"$(git rev-parse --git-common-dir)/../scripts/<name>.sh"` で呼ぶ |
-| git hooks | `lefthook.yml` | `lefthook-local.yml` (lefthook が `lefthook.yml` に重ねて読む)。これも ignore する |
+| git hooks | `lefthook.yml` | `lefthook-local.yml` (lefthook が `lefthook.yml` に重ねて読む)。これも ignore する。保護ファイルなので、エージェントでなく人間が作る |
 | CI | `.github/workflows/` | 持たない。個人のゲートはローカルの hook で回す |
 
 個人オーバーレイの ignore は、原則 `.git/info/exclude` に書く。リポジトリの `.gitignore` を編集すると、それ自体が tracked の痕跡になる。`.git/info/exclude` は分岐元とすべての worktree で共有される。
@@ -46,7 +46,7 @@
 - **`CLAUDE.local.md` と `AGENTS.md`**: `CLAUDE.md` が無く `AGENTS.md` だけのリポジトリで `CLAUDE.local.md` を足すと、`AGENTS.md` が読まれなくなる。その場合は `CLAUDE.local.md` の先頭で `@AGENTS.md` を import する。
 - **`settings.local.json` の ignore**: Claude Code が初めて書き込むときは、利用者の global な git excludes に追加される。手で作った場合は自分で ignore する。
 - **worktree の `${CLAUDE_PROJECT_DIR}`** は、worktree ではなくセッションを始めた分岐元を指す。hook のスクリプトを `${CLAUDE_PROJECT_DIR}` 相対で参照すると、worktree のブランチで hook を書き換えても、動くのは分岐元のスクリプトのまま。
-- **テンプレートの Claude hook 配線**: `worktree-setup` 1 本 (SessionStart の `startup|fork`) は `${CLAUDE_PROJECT_DIR:-.}`、その他 5 本は `$CLAUDE_PROJECT_DIR` の絶対パス起動。`protect-config` / `git-guard` には `onFailure: "block"`。Codex 側 6 本は `git rev-parse --show-toplevel` からの絶対パスで、`onFailure: "block"` は同じ 2 本だけ。Codex の SessionStart は `scripts/sync-local-docs.sh` を直接呼ぶので、hook だけを写すと `tasks/` の symlink は張られない。
+- **テンプレートの Claude hook 配線**: `worktree-setup` 1 本 (SessionStart の `startup|fork`) は `${CLAUDE_PROJECT_DIR:-.}`、その他 6 本は `$CLAUDE_PROJECT_DIR` の絶対パス起動。`protect-config` / `protect-shell` / `git-guard` には `onFailure: "block"`。Codex 側 7 本は `git rev-parse --show-toplevel` からの絶対パスで、`onFailure: "block"` は同じ 3 本だけ。Codex の SessionStart は `scripts/sync-local-docs.sh` を直接呼ぶので、hook だけを写すと `tasks/` の symlink は張られない。
 - **manifest がサブフォルダにしか無い、または見分けられない言語のリポジトリ**: `scripts/check.sh` は repo の最上位だけを見るので、コードを変えると「検査できない」として stop が止まる。最上位に、本物のテストを走らせる `test:` ターゲットのある `Makefile` を置く。個人のオーバーレイなら `.git/info/exclude` にも足す (足さないと未追跡の変更と見なされ、毎回検査が走る)。
 - **hook をリポジトリの外に置く個人オーバーレイ**: `<置き場>/.claude/hooks/` と `<置き場>/scripts/check.sh` の並びを保つ。作業中のリポジトリに `scripts/check.sh` が無いとき、hook は自分の 2 つ上のフォルダの `scripts/check.sh` を使う。並びが違うと見つからず、毎回「not found」で止まる。
 - **Grok の worker**: `scripts/grok-worker.sh` は、対象の worktree に `.claude/hooks/` のガードと `scripts/check.sh` があり、ガードがプロジェクトの設定から配線されていることを起動前に確かめる。hook が追跡されていない置き方 (個人オーバーレイ) では、起動前に断られる見込み (未確認)。
