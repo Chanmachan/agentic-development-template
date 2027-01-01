@@ -77,6 +77,15 @@ for HOOK in "${HOOKS[@]}"; do
     { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny guard file $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
 
+  for p in "/repo/scripts/verify.sh" "/repo/scripts/lib/verify-gate.sh"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny evidence script $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+  for p in "/repo/scripts/smoke-verify.sh" "/repo/verify.sh" "/repo/tests/verify.test.sh" "/repo/tests/verify-gate.test.sh"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
+  done
+
   for p in "/repo/server.pem" "/repo/server.key" "/repo/apns.p8" "/repo/cert.p12" "/repo/cert.pfx" \
            "/repo/id_rsa" "/repo/id_ed25519" "/repo/id_ecdsa" "/repo/credentials.json" "/repo/Credentials.JSON" \
            "/repo/.pgpass" "/repo/.netrc" "/repo/.npmrc" "/home/u/.aws/credentials" "/home/u/.ssh/id_work"; do

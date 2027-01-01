@@ -28,7 +28,8 @@ PROCEDURE_STRINGS=(
   '確かめるまで手順 5 に進まない'
   'その todo と記録(手順 4 のパス)を残す'
   '名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする'
-  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done` で探す'
+  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done --exclude-dir=evidence` で探す'
+  'bash scripts/verify.sh status <full sha>'
   '未完のタスクのファイルや行から参照されている物は、消さずに残し'
   '迷ったら残して報告する'
 )
@@ -218,6 +219,31 @@ check_file() {
       ok "$rel has no memory name: $name"
     fi
   done
+
+  local verify_proc_line merge_squash_proc_line verify_full_line
+  verify_proc_line="$(line_no_in_procedure "$path" 'bash scripts/verify.sh status <full sha>')"
+  merge_squash_proc_line="$(line_no_in_procedure "$path" 'gh pr merge <pr> --squash')"
+  if [ -n "$verify_proc_line" ] && [ -n "$merge_squash_proc_line" ]; then
+    if [ "$verify_proc_line" -lt "$merge_squash_proc_line" ]; then
+      ok "$rel: verify.sh status before gh pr merge in 手順 ($verify_proc_line<$merge_squash_proc_line)"
+    else
+      bad "$rel: verify.sh status must be before gh pr merge in 手順 ($verify_proc_line>=$merge_squash_proc_line)"
+    fi
+  else
+    bad "$rel: could not find verify.sh status or gh pr merge in 手順 (verify=$verify_proc_line merge=$merge_squash_proc_line)"
+  fi
+
+  verify_full_line="$(grep -F 'bash scripts/verify.sh status <full sha>' "$path" | head -1)"
+  if [ -z "$verify_full_line" ]; then
+    bad "$rel: no line with bash scripts/verify.sh status <full sha>"
+  elif [[ "$verify_full_line" == *'rc 0 なら出たパスを報告に書く'* ]] &&
+    [[ "$verify_full_line" == *'rc 0 以外なら、merge の前に'* ]] &&
+    [[ "$verify_full_line" == *'進めるかを聞く'* ]] &&
+    [[ "$verify_full_line" == *'docs だけの PR'* ]]; then
+    ok "$rel: verify status line has rc0 report, ask before merge, and docs-only PR"
+  else
+    bad "$rel: verify status line missing required phrases on same line"
+  fi
 }
 
 for f in "${FILES[@]}"; do

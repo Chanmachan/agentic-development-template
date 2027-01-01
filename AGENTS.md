@@ -16,6 +16,7 @@
 
 ## Quality gates
 - Run lint, typecheck, and tests before finishing.
+- Before opening a PR, run the changed behavior for real and record it with `bash scripts/verify.sh <id> run -- <command>` (see the `verify` skill). Passing checks alone is not completion.
 - Never modify lint/type/test config to make errors disappear.
 - Never use `git commit --no-verify`.
 
