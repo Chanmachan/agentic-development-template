@@ -27,8 +27,8 @@
       "parameters": {
         "strict_required_status_checks_policy": false,
         "required_status_checks": [
-          { "context": "Checks" },
-          { "context": "Doc Health" }
+          { "context": "Checks", "integration_id": 15368 },
+          { "context": "Doc Health", "integration_id": 15368 }
         ]
       }
     }
