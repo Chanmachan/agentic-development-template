@@ -50,6 +50,10 @@ PROTECTED_PATTERNS=(
   "stop-check.sh"
   "scripts/check.sh"
   "scripts/verify.sh"
+  "scripts/check-push.sh"
+  "scripts/lib/merge-approver.sh"
+  ".claude/merge-approver.conf"
+  "tasks/reference/private-names.txt"
   "verify-gate.sh"
   # ADR 0009 (self-protection perimeter): the rest of the hook perimeter --
   # every remaining hook script, the shared profile-gating lib, and the

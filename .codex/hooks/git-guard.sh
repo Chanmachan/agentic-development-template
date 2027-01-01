@@ -7,6 +7,11 @@
 #       either in the hook's env or as an env-assignment prefix on the command)
 #   (c) `git push` that force-updates or deletes `main`, uses --mirror, or
 #       forces anything while `main` is checked out
+#   (d) any other `git push` whose commits scripts/check-push.sh does not pass.
+#       A push it cannot read (variables, URLs, unlisted options) and a push
+#       after another command on the same line block too: this hook runs once,
+#       before the line, so it cannot see commits the line makes. Deletions and
+#       sources that do not exist are not checked.
 #
 # Detection is segment-based: scripts/lib/shell-scan.sh splits the command
 # outside quotes and here-documents and finds the command position, and the
@@ -20,6 +25,7 @@
 #
 # Also blocks `gh pr …` bodies that carry a PR_BODY_FORBIDDEN pattern
 # (see .claude/rules/git.md); scans the raw command string and body-file paths.
+# The push check runs after all of these, and its `note: ` lines are passed on.
 # Once everything passes, `gh pr create` goes through scripts/lib/verify-gate.sh
 # (ADR 0017): it blocks a broken `--head` branch; otherwise, even if the gate
 # itself fails, it only adds a message (exit 0 + JSON).
@@ -228,7 +234,7 @@ ask_verify_gate() {
 }
 
 check_evidence() {
-  local n=0 at=0 rc answer message=""
+  local n=0 at=0 rc answer message="$PUSH_NOTES"
   while [ "$n" -lt "${#GATE_DIRS[@]}" ]; do
     rc=0
     answer="$(ask_verify_gate "${GATE_DIRS[n]}" "${GATE_WORDS[@]:at:GATE_SIZES[n]}")" || rc=$?
@@ -247,7 +253,7 @@ check_evidence() {
     '{systemMessage: $text, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}'
 }
 
-enter_dir() { # $1=current dir, $2=target -> ENTERED (unresolvable targets stay at $1)
+enter_dir() { # $1=current dir, $2=target, $3=1 if $1 is a guess -> ENTERED, GUESSED (unresolvable targets stay at $1)
   local candidate
   case "$2" in
     '')  candidate="" ;;
@@ -255,8 +261,11 @@ enter_dir() { # $1=current dir, $2=target -> ENTERED (unresolvable targets stay 
     *)   candidate="$1/$2" ;;
   esac
   ENTERED="$1"
+  GUESSED=1
   if [ -n "$candidate" ] && [ -d "$candidate" ]; then
     ENTERED="$candidate"
+    GUESSED="$3"
+    case "$2" in /*) GUESSED=0 ;; esac
   fi
 }
 
@@ -405,23 +414,198 @@ block_force_push() {
   block "force-push targeting 'main' (or issued while on main) is forbidden. Push to your feature branch instead; if main history must be rewritten, stop and ask the user."
 }
 
+PUSH_CHECK="$(unset CDPATH; cd "$LIB_DIR/.." && pwd)/check-push.sh"
+PUSH_UNREADABLE="push する物を読み取れないので、検査できません。remote と枝の名前をそのまま書いて、push だけを打ってください (例: git push origin feature/x)。変数・URL・--all や --tags・GIT_DIR・開けないフォルダへの cd は読めません。"
+PUSH_NOT_ALONE="push の前に別のコマンドがあるので、検査できません。push は分けて打ってください。"
+PUSH_STOP=""
+PUSH_NOTES=""
+PUSH_DIRS=()
+PUSH_REMOTES=()
+PUSH_SHAS=()
+PUSH_NAMES=()
+
+has_substitution() {
+  case "$1" in *'$('* | *'`'* | *'<('* | *'>('*) return 0 ;; esac
+  return 1
+}
+
+OPENED_RE='^[[:space:](]*[A-Za-z_][A-Za-z0-9_]*="?(\$\(|`)(.*)$'
+GIT_ENV_RE='GIT_(DIR|WORK_TREE|CONFIG[A-Z0-9_]*)["'\'']?='
+OTHER_DIR_RE='[[:space:]](-[A-Za-z]*[CD]|--chdir)'
+surroundings_unreadable() { # $1=segment, $2=the command found in it
+  local inner="$1"
+  if [[ "$1" =~ $GIT_ENV_RE ]] || [[ "${1%%git*}" =~ $OTHER_DIR_RE ]]; then return 0; fi
+  has_substitution "$1" || return 1
+  [[ "$1" =~ $OPENED_RE ]] || return 0
+  inner="${BASH_REMATCH[2]}"
+  if [ "${BASH_REMATCH[1]}" = '`' ]; then inner="${inner%\`*}"; fi
+  if has_substitution "$inner"; then return 0; fi
+  inner="$(strip_command_prefix "$inner")" || return 0
+  [[ "$inner" != "${2%\`}"* ]]
+}
+
+is_push_config_key() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    remote.* | push.* | url.* | branch.*) return 0 ;;
+  esac
+  return 1
+}
+
+is_plain_word() {
+  case "$1" in
+    '' | *['$`*?[{']* | [-~/^]*) return 1 ;;
+  esac
+}
+
+is_plain_remote() {
+  is_plain_word "$1" || return 1
+  case "$1" in
+    */* | *:* | .*) [[ $'\n'"$(git -C "$git_dir" remote 2>/dev/null)"$'\n' == *$'\n'"$1"$'\n'* ]] ;;
+  esac
+}
+
+push_config() { git -C "$git_dir" config --get "$1" 2>/dev/null; }
+
+default_remote() { # $1=current branch
+  { [ -n "$1" ] && push_config "branch.$1.pushRemote"; } || push_config remote.pushDefault ||
+    { [ -n "$1" ] && push_config "branch.$1.remote"; } || echo origin
+}
+
+plan_refspec() { # $1=refspec, $2=current branch
+  local spec="${1#+}" source name sha
+  source="${spec%:*}"
+  name="${spec##*:}"
+  if [ "$1" = tag ] || ! is_plain_word "$spec" || [ -z "$source" ] || [ -z "$name" ]; then
+    unreadable=1
+    return 0
+  fi
+  case "$spec" in HEAD | @) name="${2:-HEAD}" ;; esac
+  sha="$(git -C "$git_dir" rev-parse --verify --quiet "$source" 2>/dev/null)" || return 0
+  if [ "$(git -C "$git_dir" cat-file -t "$sha" 2>/dev/null)" != commit ]; then
+    unreadable=1
+    return 0
+  fi
+  PUSH_DIRS+=("$git_dir")
+  PUSH_REMOTES+=("$remote")
+  PUSH_SHAS+=("$sha")
+  PUSH_NAMES+=("${name#refs/heads/}")
+}
+
+plan_default_push() { # $1=current branch
+  if [ "$(push_config push.default)" = matching ] || push_config "remote.$remote.push" >/dev/null ||
+    push_config "remote.$remote.mirror" >/dev/null; then
+    unreadable=1
+  elif [ -n "$1" ]; then
+    plan_refspec HEAD "$1"
+  fi
+}
+
+plan_push() { # $1=index of the first word after `push`
+  local i="$1" word cluster branch remote="" has_remote=0 unlisted=0 deleting=0 deletions=0 unreadable="$push_unreadable"
+  local -a refspecs
+  refspecs=()
+  while [ "$i" -lt "${#WORDS[@]}" ]; do
+    word="${WORDS[i]}"
+    i=$((i + 1))
+    case "$word" in
+      --delete) deleting=1 ;;
+      --push-option) i=$((i + 1)) ;;
+      --set-upstream | --force | --force-with-lease | --force-with-lease=* | --force-if-includes | \
+        --dry-run | --no-verify | --push-option=* | --quiet | --verbose) ;;
+      --* | -) unlisted=1 ;;
+      -*)
+        cluster="${word#-}"
+        while [ -n "$cluster" ]; do
+          case "$cluster" in
+            d*) deleting=1 ;;
+            o) i=$((i + 1)); break ;;
+            o*) break ;;
+            [ufnqv]*) ;;
+            *) unlisted=1 ;;
+          esac
+          cluster="${cluster#?}"
+        done
+        ;;
+      *)
+        if [ "$has_remote" -eq 0 ]; then
+          has_remote=1
+          remote="$word"
+          continue
+        fi
+        case "$word" in
+          : | +:) refspecs+=("$word") ;;
+          :* | +:*) case "${word#*:}" in *:*) refspecs+=("$word") ;; *) deletions=1 ;; esac ;;
+          *) refspecs+=("$word") ;;
+        esac
+        ;;
+    esac
+  done
+  if [ "$deletions" -eq 1 ] && [ "${#refspecs[@]}" -eq 0 ]; then deleting=1; fi
+  if [ "$deleting" -eq 1 ] && [ "$unlisted" -eq 0 ]; then return 0; fi
+
+  branch="$(git -C "$git_dir" branch --show-current 2>/dev/null || true)"
+  if [ "$has_remote" -eq 0 ]; then remote="$(default_remote "$branch")"; fi
+  if [ "$unlisted" -eq 1 ] || ! is_plain_remote "$remote"; then
+    unreadable=1
+  elif [ "${#refspecs[@]}" -eq 0 ]; then
+    plan_default_push "$branch"
+  else
+    for word in "${refspecs[@]}"; do plan_refspec "$word" "$branch"; done
+  fi
+  if [ -n "$PUSH_STOP" ]; then return 0; fi
+  if [ "$unreadable" -eq 1 ]; then
+    PUSH_STOP="$PUSH_UNREADABLE"
+  elif [ "$other_command" -eq 1 ]; then
+    PUSH_STOP="$PUSH_NOT_ALONE"
+  fi
+}
+
+check_planned_pushes() {
+  local n=0 rc answer line
+  if [ -n "$PUSH_STOP" ]; then block "$PUSH_STOP"; fi
+  [ "${#PUSH_SHAS[@]}" -gt 0 ] || return 0
+  [ -f "$PUSH_CHECK" ] ||
+    block "push 前の検査 scripts/check-push.sh がありません。テンプレートから scripts/check-push.sh を写すよう人間に頼んでください。"
+  while [ "$n" -lt "${#PUSH_SHAS[@]}" ]; do
+    rc=0
+    answer="$(unset CDPATH; cd "${PUSH_DIRS[n]}" &&
+      bash "$PUSH_CHECK" --unpushed "${PUSH_REMOTES[n]}" "${PUSH_SHAS[n]}" "${PUSH_NAMES[n]}" 2>&1 </dev/null)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ "${answer##*$'\n'}" != ok ]; then
+      block "push 前の検査を通りませんでした (scripts/check-push.sh, rc $rc)。
+${answer:-検査が何も言わずに終わりました}"
+    fi
+    while IFS= read -r line; do
+      case "$line" in
+        "note: "*) [[ $'\n'"$PUSH_NOTES" == *$'\n'"${line#note: }"$'\n'* ]] || PUSH_NOTES+="${line#note: }"$'\n' ;;
+      esac
+    done <<< "$answer"
+    n=$((n + 1))
+  done
+}
+
 check_git() {
-  local i=1 git_dir="$branch_dir" hooks_path_override=0 lefthook_off="$exported_lefthook_off"
+  local i=1 git_dir="$branch_dir" git_dir_guessed="$branch_dir_guessed" hooks_path_override=0 lefthook_off="$exported_lefthook_off"
+  local push_unreadable="$exported_git_env"
   while [ "$i" -lt "${#WORDS[@]}" ]; do
     case "${WORDS[i]}" in
       -C)
-        enter_dir "$git_dir" "${WORDS[i+1]:-}"
+        enter_dir "$git_dir" "${WORDS[i+1]:-}" "$git_dir_guessed"
         git_dir="$ENTERED"
+        git_dir_guessed="$GUESSED"
         i=$((i + 1))
         ;;
       -c|--config-env)
         if is_hooks_path_key "${WORDS[i+1]:-}"; then hooks_path_override=1; fi
+        if is_push_config_key "${WORDS[i+1]:-}"; then push_unreadable=1; fi
         i=$((i + 1))
         ;;
       --config-env=*)
         if is_hooks_path_key "${WORDS[i]#--config-env=}"; then hooks_path_override=1; fi
+        if is_push_config_key "${WORDS[i]#--config-env=}"; then push_unreadable=1; fi
         ;;
-      --git-dir|--work-tree|--namespace) i=$((i + 1)) ;;
+      --git-dir|--work-tree) push_unreadable=1; i=$((i + 1)) ;;
+      --git-dir=*|--work-tree=*) push_unreadable=1 ;;
+      --namespace) i=$((i + 1)) ;;
       -*) ;;
       *) break ;;
     esac
@@ -431,7 +615,13 @@ check_git() {
   case "${WORDS[i]:-}" in
     commit) check_commit "$((i + 1))" ;;
     config) check_config "$((i + 1))" ;;
-    push) check_push "$((i + 1))" ;;
+    push)
+      check_push "$((i + 1))"
+      if [ "$git_dir_guessed" -eq 1 ] || [ "$wrapped_unreadable" -eq 1 ] || surroundings_unreadable "$seg" "$stripped"; then
+        push_unreadable=1
+      fi
+      plan_push "$((i + 1))"
+      ;;
   esac
 }
 
@@ -442,15 +632,20 @@ check_git() {
 # a commit on main and false-blocks it. Only `cd` in *command position* moves
 # this, so a path mentioned inside a commit message never does.
 # Unresolvable targets (bare `cd`, a variable, a dir that does not exist) leave
-# it alone.
+# it alone, and a push after one blocks.
 branch_dir="."
+branch_dir_guessed=0
 exported_lefthook_off=0
+exported_git_env=0
+wrapped_unreadable=0
+other_command=0
 
 check_cd() {
   local i=1
   while [[ "${WORDS[i]:-}" == -?* ]]; do i=$((i + 1)); done
-  enter_dir "$branch_dir" "${WORDS[i]:-}"
+  enter_dir "$branch_dir" "${WORDS[i]:-}" "$branch_dir_guessed"
   branch_dir="$ENTERED"
+  branch_dir_guessed="$GUESSED"
 }
 
 check_export() {
@@ -459,15 +654,18 @@ check_export() {
     case "$word" in
       LEFTHOOK=0|LEFTHOOK=false) exported_lefthook_off=1 ;;
       LEFTHOOK=*) exported_lefthook_off=0 ;;
+      GIT_DIR=*|GIT_WORK_TREE=*|GIT_CONFIG*=*) exported_git_env=1 ;;
     esac
   done
 }
 
 DIR_STACK=()
+GUESSED_STACK=()
 enter_subshells() { # $1=how many
   local n="$1"
   while [ "$n" -gt 0 ]; do
     DIR_STACK[${#DIR_STACK[@]}]="$branch_dir"
+    GUESSED_STACK[${#GUESSED_STACK[@]}]="$branch_dir_guessed"
     n=$((n - 1))
   done
 }
@@ -477,7 +675,8 @@ leave_subshells() { # $1=how many
   while [ "$n" -gt 0 ] && [ "${#DIR_STACK[@]}" -gt 0 ]; do
     top=$((${#DIR_STACK[@]} - 1))
     branch_dir="${DIR_STACK[top]}"
-    unset "DIR_STACK[top]"
+    branch_dir_guessed="${GUESSED_STACK[top]}"
+    unset "DIR_STACK[top]" "GUESSED_STACK[top]"
     n=$((n - 1))
   done
 }
@@ -487,16 +686,19 @@ came_from_substitution() { # $1=segment, $2=the command found in it
 }
 
 check_segment() { # $1=segment
-  local seg="$1" stripped outer_dir
+  local seg="$1" stripped outer_dir outer_guessed wrapped_unreadable="$wrapped_unreadable"
   stripped="$(strip_command_prefix "$seg")" || block "could not find the command position; failing closed."
   case "${stripped%%[[:blank:]]*}" in
     git|gh|cd|export) ;;
-    *) return 0 ;;
+    *) other_command=1; return 0 ;;
   esac
   if came_from_substitution "$seg" "$stripped"; then
     outer_dir="$branch_dir"
+    outer_guessed="$branch_dir_guessed"
+    if surroundings_unreadable "$seg" "$stripped"; then wrapped_unreadable=1; other_command=1; fi
     check_segments "$stripped"
     branch_dir="$outer_dir"
+    branch_dir_guessed="$outer_guessed"
     return 0
   fi
   read_segment_words "$stripped"
@@ -512,6 +714,10 @@ check_segment() { # $1=segment
         gh_pr_trigger=1
       fi
       ;;
+  esac
+  case "${WORDS[0]}" in
+    cd|export) if has_substitution "$seg"; then other_command=1; fi ;;
+    *) other_command=1 ;;
   esac
 }
 
@@ -530,6 +736,7 @@ check_segments() { # $1=command
     fi
     case "$seg" in
       *git*|*gh*|*cd*|*export*) check_segment "$seg" ;;
+      *[!\(\)\{\}[:space:]]*) other_command=1 ;;
     esac
     leave_subshells "$closes"
   done <<< "$segments"
@@ -540,6 +747,7 @@ check_segments "$raw_command"
 if [ "$gh_pr_trigger" -eq 1 ]; then
   check_gh_pr_body_signatures
 fi
+check_planned_pushes
 check_evidence
 
 exit 0
