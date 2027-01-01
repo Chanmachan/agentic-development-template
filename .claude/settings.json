@@ -2,8 +2,26 @@
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(!**/.env.example)",
+      "Read(**/.aws/credentials)",
+      "Read(**/.aws/credentials.*)",
+      "Read(**/.ssh/id_*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p8)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/id_rsa)",
+      "Read(**/id_ed25519)",
+      "Read(**/id_ecdsa)",
+      "Read(**/credentials.json)",
+      "Read(**/.pgpass)",
+      "Read(**/.netrc)",
+      "Read(**/.npmrc)",
+      "Read(~/.ssh/id_*)",
+      "Read(~/.aws/credentials*)",
       "Read(./secrets/**)",
       "Read(./.git/**)"
     ]
@@ -54,6 +72,11 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh\"",
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-shell.sh\"",
             "onFailure": "block"
           }
         ]

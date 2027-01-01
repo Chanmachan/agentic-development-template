@@ -4,6 +4,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_SCRIPT="$REPO_ROOT/scripts/grok-worker.sh"
 SOURCE_LIB="$REPO_ROOT/scripts/lib/protected.sh"
+SOURCE_SETTINGS="$REPO_ROOT/.claude/settings.json"
 
 PASS=0
 FAIL=0
@@ -51,7 +52,7 @@ build_template() {
   printf '%s\n' /tasks .claude/settings.local.json CLAUDE.local.md .envrc /inner >"$TEMPLATE/.gitignore"
   cp "$SOURCE_SCRIPT" "$TEMPLATE/scripts/grok-worker.sh"
   cp "$SOURCE_LIB" "$TEMPLATE/scripts/lib/protected.sh"
-  for name in protect-config git-guard stop-check; do
+  for name in protect-config git-guard protect-shell stop-check; do
     printf 'exit 0\n' >"$TEMPLATE/.claude/hooks/$name.sh"
   done
   printf 'exit 0\n' >"$TEMPLATE/scripts/check.sh"
@@ -142,6 +143,7 @@ write_inspect() {
         hook("pre_tool_use"; "Write|Edit|MultiEdit|NotebookEdit|Delete"; "protect-config.sh"; "project"; $wt + "/.claude"),
         hook("pre_tool_use"; "*"; "suggest-compact.mjs"; "project"; $wt + "/.claude"),
         hook("pre_tool_use"; "Bash"; "git-guard.sh"; "project"; $wt + "/.claude"),
+        hook("pre_tool_use"; "Bash"; "protect-shell.sh"; "project"; $wt + "/.claude"),
         hook("stop"; null; "stop-check.sh"; "project"; $wt + "/.claude")
       ]
     }' >"$CFG/inspect.json"
@@ -202,7 +204,7 @@ run_worker() {
     cd "$C" || exit 99
     printf 'parent stdin\n' | PATH="$RUN_PATH" HOME="$FAKE_HOME" TMPDIR="$TMP/tmpdir" \
       USER=fixture LOGNAME=fixture TERM=dumb LANG=C SHELL=/bin/bash \
-      CANARY=dummy HOOK_PROFILE=minimal GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOK_ENTRIES=1 \
+      CANARY=dummy HOOK_PROFILE=minimal GUARD_ASK=always GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOK_ENTRIES=1 \
       /bin/bash "$SCRIPT" --worktree "$WT" --brief "$BRIEF" ${args[@]+"${args[@]}"} \
       --check "$CHECK" --timeout "$TIMEOUT" --out "$OUT" ${EXTRA[@]+"${EXTRA[@]}"}
   ) >"$C/stdout" 2>"$C/stderr" || RC=$?
@@ -339,7 +341,7 @@ for kind in inspect run check-before check-after; do
   grep -Ev '^(PWD|SHLVL|_|OLDPWD|__CF_USER_TEXT_ENCODING)=' "$CFG/$kind.env" | sort >"$C/$kind.env"
   printf '%s\n' "HOME=$TMP/home" "PATH=$RUN_PATH" USER=fixture LOGNAME=fixture TERM=dumb LANG=C \
     "TMPDIR=$TMP/tmpdir" SHELL=/bin/bash GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 \
-    HOOK_PROFILE=standard | sort >"$C/expected.env"
+    HOOK_PROFILE=standard GUARD_ASK=never | sort >"$C/expected.env"
   if diff "$C/expected.env" "$C/$kind.env"; then ok "$kind env is the allowlist"; else bad "$kind env is the allowlist"; fi
   case "$kind" in check-*) continue ;; esac
   check "$kind runs in the worktree with empty stdin" \
@@ -369,6 +371,23 @@ check "17 secret forms are found in protected.sh" test "$(secret_forms "$SOURCE_
 check "every secret form has Read and Grep denies" test -z "$(missing_denies "$SOURCE_LIB")"
 perl -pe 's/\.npmrc\) return 0/.npmrc | .newsecret) return 0/' "$SOURCE_LIB" >"$C/protected.more.sh"
 check "a new secret form without a deny is noticed" test "$(missing_denies "$C/protected.more.sh")" = .newsecret
+
+grok_forms() {
+  perl -0777 -ne 'my ($body) = /^SECRET_FORMS=\((.*?)^\)/ms or exit 1; print map { s/\x27//gr . "\n" } split " ", $body' "$1"
+}
+claude_denies() { jq -r '.permissions.deny[]' "$1"; }
+expected_denies() {
+  printf '%s\n' 'Read(**/.env)' 'Read(**/.env.*)' 'Read(!**/.env.example)'
+  secret_forms "$1" | grep -vxF -e .env -e '.env.*' | sed 's|.*|Read(**/&)|'
+  printf '%s\n' 'Read(~/.ssh/id_*)' 'Read(~/.aws/credentials*)' 'Read(./secrets/**)' 'Read(./.git/**)'
+}
+same_denies() {
+  test "$(expected_denies "$1")" = "$(claude_denies "$SOURCE_SETTINGS")"
+}
+check "grok-worker.sh lists the same secret forms as protected.sh" \
+  test "$(grok_forms "$SOURCE_SCRIPT" | sort)" = "$(secret_forms "$SOURCE_LIB" | sort)"
+check "permissions.deny lists the same secret forms, with .env.example right after .env" same_denies "$SOURCE_LIB"
+check "a new secret form missing from permissions.deny is noticed" eval '! same_denies "$C/protected.more.sh"'
 
 new_case
 rm "$WT/tasks"
@@ -583,6 +602,7 @@ inspect_case "trust is not a boolean" '.projectTrusted = "true"'
 inspect_case "other cwd" '.cwd = "/elsewhere"'
 inspect_case "no protect-config" 'del(.hooks[] | select(.target | contains("protect-config.sh")))'
 inspect_case "no git-guard" 'del(.hooks[] | select(.target | contains("git-guard.sh")))'
+inspect_case "no protect-shell" 'del(.hooks[] | select(.target | contains("protect-shell.sh")))'
 inspect_case "no stop-check" 'del(.hooks[] | select(.target | contains("stop-check.sh")))'
 for name in Write Edit Delete; do
   inspect_case "protect-config without $name" --arg n "$name" \
@@ -590,10 +610,14 @@ for name in Write Edit Delete; do
 done
 inspect_case "git-guard without Bash" \
   '(.hooks[] | select(.target | contains("git-guard.sh")) | .matcher) = "BashOutput"'
+inspect_case "protect-shell without Bash" \
+  '(.hooks[] | select(.target | contains("protect-shell.sh")) | .matcher) = "BashOutput"'
 inspect_case "protect-config on another event" \
   '(.hooks[] | select(.target | contains("protect-config.sh")) | .event) = "post_tool_use"'
 inspect_case "git-guard on another event" \
   '(.hooks[] | select(.target | contains("git-guard.sh")) | .event) = "post_tool_use"'
+inspect_case "protect-shell on another event" \
+  '(.hooks[] | select(.target | contains("protect-shell.sh")) | .event) = "post_tool_use"'
 inspect_case "stop-check on another event" \
   '(.hooks[] | select(.target | contains("stop-check.sh")) | .event) = "subagent_stop"'
 inspect_case "hooks from the user" '(.hooks[] | .source.type) = "user"'
@@ -604,7 +628,7 @@ for target in 'echo git-guard.sh' 'echo bash "$CLAUDE_PROJECT_DIR/.claude/hooks/
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/old/git-guard.sh"' 'bash -n "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'; do
   inspect_case "target [$target]" --arg t "$target" '(.hooks[] | select(.target | contains("git-guard.sh")) | .target) = $t'
 done
-for name in protect-config git-guard stop-check; do
+for name in protect-config git-guard protect-shell stop-check; do
   new_case
   git -C "$WT" rm -q ".claude/hooks/$name.sh"
   git -C "$WT" commit -qm "no $name"

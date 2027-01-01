@@ -20,6 +20,7 @@ CLAUDE_EXPECT=(
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
   'node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
+  'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-shell.sh"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
 )
@@ -28,6 +29,7 @@ CODEX_EXPECT=(
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
   'node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
+  'bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-shell.sh"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/stop-check.sh"'
 )
@@ -40,6 +42,7 @@ CLAUDE_WIRING_EXPECT=(
   'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|Delete|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
   'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
+  'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-shell.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'Stop||bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
 )
@@ -49,6 +52,7 @@ CODEX_WIRING_EXPECT=(
   'PreToolUse|Write|Edit|MultiEdit|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
   'PreToolUse|*|node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
   'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
+  'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-shell.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
   'Stop||bash "$(git rev-parse --show-toplevel)/.codex/hooks/stop-check.sh"'
 )
@@ -128,10 +132,10 @@ compare_wiring_lines "Codex" collect_codex_wiring "${CODEX_WIRING_EXPECT[@]}"
 
 claude_cmds=()
 while IFS= read -r line; do claude_cmds+=("$line"); done < <(collect_claude_commands)
-if [ "${#claude_cmds[@]}" -eq 5 ]; then
-  ok "Claude hook command count is 5"
+if [ "${#claude_cmds[@]}" -eq 6 ]; then
+  ok "Claude hook command count is 6"
 else
-  bad "Claude hook command count want 5 got ${#claude_cmds[@]}"
+  bad "Claude hook command count want 6 got ${#claude_cmds[@]}"
 fi
 idx=0
 for want in "${CLAUDE_EXPECT[@]}"; do
@@ -143,10 +147,10 @@ done
 
 codex_cmds=()
 while IFS= read -r line; do codex_cmds+=("$line"); done < <(collect_codex_commands)
-if [ "${#codex_cmds[@]}" -eq 5 ]; then
-  ok "Codex hook command count is 5"
+if [ "${#codex_cmds[@]}" -eq 6 ]; then
+  ok "Codex hook command count is 6"
 else
-  bad "Codex hook command count want 5 got ${#codex_cmds[@]}"
+  bad "Codex hook command count want 6 got ${#codex_cmds[@]}"
 fi
 idx=0
 for want in "${CODEX_EXPECT[@]}"; do
@@ -156,22 +160,27 @@ for want in "${CODEX_EXPECT[@]}"; do
   idx=$((idx + 1))
 done
 
-pc_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit|Delete") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
-gg_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
-other_of="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
-pl_of="$(jq -r '.hooks.PostToolUse[0].hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
-sc_of="$(jq -r '.hooks.Stop[0].hooks[0].onFailure // empty' "$CLAUDE_SETTINGS")"
+on_failure() {
+  jq -r --arg file "/$2" '[.hooks[][].hooks[] | select(.command | contains($file)) | .onFailure // "absent"] | join(" ")' "$1"
+}
+pc_of="$(on_failure "$CLAUDE_SETTINGS" protect-config.sh)"
+gg_of="$(on_failure "$CLAUDE_SETTINGS" git-guard.sh)"
+ps_of="$(on_failure "$CLAUDE_SETTINGS" protect-shell.sh)"
+other_of="$(on_failure "$CLAUDE_SETTINGS" suggest-compact.mjs)"
+pl_of="$(on_failure "$CLAUDE_SETTINGS" post-lint.sh)"
+sc_of="$(on_failure "$CLAUDE_SETTINGS" stop-check.sh)"
 [ "$pc_of" = "block" ] && ok "protect-config onFailure block" || bad "protect-config onFailure want block got $pc_of"
 [ "$gg_of" = "block" ] && ok "git-guard onFailure block" || bad "git-guard onFailure want block got $gg_of"
-[ -z "$other_of" ] && ok "suggest-compact has no onFailure" || bad "suggest-compact onFailure should be absent got $other_of"
-[ -z "$pl_of" ] && ok "post-lint has no onFailure" || bad "post-lint onFailure should be absent got $pl_of"
-[ -z "$sc_of" ] && ok "stop-check has no onFailure" || bad "stop-check onFailure should be absent got $sc_of"
+[ "$ps_of" = "block" ] && ok "protect-shell onFailure block" || bad "protect-shell onFailure want block got $ps_of"
+[ "$other_of" = absent ] && ok "suggest-compact has no onFailure" || bad "suggest-compact onFailure should be absent got $other_of"
+[ "$pl_of" = absent ] && ok "post-lint has no onFailure" || bad "post-lint onFailure should be absent got $pl_of"
+[ "$sc_of" = absent ] && ok "stop-check has no onFailure" || bad "stop-check onFailure should be absent got $sc_of"
 
 codex_of_count="$(jq '[.. | objects | select(has("onFailure"))] | length' "$CODEX_HOOKS")"
-[ "$codex_of_count" -eq 2 ] && ok "Codex has exactly two onFailure keys" \
-  || bad "Codex onFailure count want 2 got $codex_of_count"
-for guard in protect-config git-guard; do
-  got="$(jq -r --arg guard "/$guard.sh" '.hooks.PreToolUse[].hooks[] | select(.command | contains($guard)) | .onFailure // empty' "$CODEX_HOOKS")"
+[ "$codex_of_count" -eq 3 ] && ok "Codex has exactly three onFailure keys" \
+  || bad "Codex onFailure count want 3 got $codex_of_count"
+for guard in protect-config git-guard protect-shell; do
+  got="$(on_failure "$CODEX_HOOKS" "$guard.sh")"
   [ "$got" = "block" ] && ok "Codex $guard onFailure block" || bad "Codex $guard onFailure want block got $got"
 done
 [ "$(jq -c 'keys' "$CODEX_HOOKS")" = '["hooks"]' ] && ok "Codex hooks.json has no top-level key besides hooks" \
@@ -250,11 +259,15 @@ export HOOK_PROFILE=strict
 export CLAUDE_PROJECT_DIR="$FIX"
 unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
 
-PC_CMD="${claude_cmds[0]}"
-GG_CMD="${claude_cmds[2]}"
-SC_CMD="${claude_cmds[1]}"
-PL_CMD="${claude_cmds[3]}"
-STOP_CMD="${claude_cmds[4]}"
+wired_command() {
+  jq -r --arg file "/$2" '.hooks[][].hooks[].command | select(contains($file))' "$1"
+}
+PC_CMD="$(wired_command "$CLAUDE_SETTINGS" protect-config.sh)"
+GG_CMD="$(wired_command "$CLAUDE_SETTINGS" git-guard.sh)"
+PS_CMD="$(wired_command "$CLAUDE_SETTINGS" protect-shell.sh)"
+SC_CMD="$(wired_command "$CLAUDE_SETTINGS" suggest-compact.mjs)"
+PL_CMD="$(wired_command "$CLAUDE_SETTINGS" post-lint.sh)"
+STOP_CMD="$(wired_command "$CLAUDE_SETTINGS" stop-check.sh)"
 
 run_wired_merged "$FIX" "$PC_CMD" '{"tool_input":{"file_path":"/repo/biome.json"}}'
 [ "$RC" -eq 2 ] && ok "Claude protect-config biome.json blocks from sub" \
@@ -269,6 +282,13 @@ run_wired_merged "$FIX" "$GG_CMD" "$(printf '{"tool_input":{"command":%s}}' "$(p
 run_wired_stdout "$FIX" "$GG_CMD" "$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' 'git status' | jq -Rs .)")"
 [ "$RC" -eq 0 ] && ok "Claude git-guard git status allows from sub" \
   || bad "Claude git-guard status rc=$RC out=$OUT"
+
+run_wired_merged "$FIX" "$PS_CMD" '{"tool_input":{"command":"cat .env"}}'
+{ [ "$RC" -eq 2 ] && [[ "$OUT" == *"names a secret file"* ]]; } && ok "Claude protect-shell blocks a secret from sub" \
+  || bad "Claude protect-shell secret rc=$RC out=$OUT"
+run_wired_merged "$FIX" "$PS_CMD" '{"tool_input":{"command":"git status"}}'
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "Claude protect-shell allows git status from sub" \
+  || bad "Claude protect-shell status rc=$RC out=$OUT"
 
 TRANSCRIPT="$FIX/over.jsonl"
 usage_line 0 900000 0 >"$TRANSCRIPT"
@@ -289,39 +309,52 @@ run_wired_stdout "$FIX" "$STOP_CMD" '{"stop_hook_active":false}'
 
 unset CLAUDE_PROJECT_DIR
 echo "Codex wired execution from subfolder"
-run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_input":{"file_path":"/repo/biome.json"}}'
+CODEX_PC_CMD="$(wired_command "$CODEX_HOOKS" protect-config.sh)"
+CODEX_SC_CMD="$(wired_command "$CODEX_HOOKS" suggest-compact.mjs)"
+CODEX_GG_CMD="$(wired_command "$CODEX_HOOKS" git-guard.sh)"
+CODEX_PS_CMD="$(wired_command "$CODEX_HOOKS" protect-shell.sh)"
+CODEX_PL_CMD="$(wired_command "$CODEX_HOOKS" post-lint.sh)"
+CODEX_STOP_CMD="$(wired_command "$CODEX_HOOKS" stop-check.sh)"
+run_wired_merged "$FIX" "$CODEX_PC_CMD" '{"tool_input":{"file_path":"/repo/biome.json"}}'
 [ "$RC" -eq 2 ] && ok "Codex protect-config biome.json blocks from sub" \
   || bad "Codex protect-config biome.json rc=$RC out=$OUT"
-run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_input":{"file_path":"/repo/src/app.ts"}}'
+run_wired_merged "$FIX" "$CODEX_PC_CMD" '{"tool_input":{"file_path":"/repo/src/app.ts"}}'
 [ "$RC" -eq 0 ] && ok "Codex protect-config app.ts allows from sub" \
   || bad "Codex protect-config app.ts rc=$RC out=$OUT"
 
-run_wired_merged "$FIX" "${codex_cmds[2]}" "$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' 'git commit -m "feat: x"' | jq -Rs .)")"
+run_wired_merged "$FIX" "$CODEX_GG_CMD" "$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' 'git commit -m "feat: x"' | jq -Rs .)")"
 [ "$RC" -eq 2 ] && ok "Codex git-guard commit on main blocks from sub" \
   || bad "Codex git-guard commit rc=$RC out=$OUT"
-run_wired_stdout "$FIX" "${codex_cmds[2]}" "$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' 'git status' | jq -Rs .)")"
+run_wired_stdout "$FIX" "$CODEX_GG_CMD" "$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' 'git status' | jq -Rs .)")"
 [ "$RC" -eq 0 ] && ok "Codex git-guard git status allows from sub" \
   || bad "Codex git-guard status rc=$RC out=$OUT"
 
+run_wired_merged "$FIX" "$CODEX_PS_CMD" '{"tool_input":{"command":"cat .env"}}'
+{ [ "$RC" -eq 2 ] && [[ "$OUT" == *"names a secret file"* ]]; } && ok "Codex protect-shell blocks a secret from sub" \
+  || bad "Codex protect-shell secret rc=$RC out=$OUT"
+run_wired_merged "$FIX" "$CODEX_PS_CMD" '{"tool_input":{"command":"git status"}}'
+{ [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "Codex protect-shell allows git status from sub" \
+  || bad "Codex protect-shell status rc=$RC out=$OUT"
+
 usage_line 0 900000 0 >"$TRANSCRIPT"
-run_wired_stdout "$FIX" "${codex_cmds[1]}" "$(printf '{"transcript_path":"%s"}' "$TRANSCRIPT")"
+run_wired_stdout "$FIX" "$CODEX_SC_CMD" "$(printf '{"transcript_path":"%s"}' "$TRANSCRIPT")"
 echo "$OUT" | grep -q 'suggest-compact' \
   && ok "Codex suggest-compact warns at 900k from sub" \
   || bad "Codex suggest-compact rc=$RC out=$OUT"
 
-run_wired_stdout "$FIX" "${codex_cmds[3]}" '{}'
+run_wired_stdout "$FIX" "$CODEX_PL_CMD" '{}'
 [ "$RC" -eq 0 ] && ok "Codex post-lint empty input from sub" \
   || bad "Codex post-lint rc=$RC out=$OUT"
 
-run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"command":"cd .. && apply_patch < p.txt"}}'
+run_wired_merged "$FIX" "$CODEX_PC_CMD" '{"tool_name":"Bash","tool_input":{"command":"cd .. && apply_patch < p.txt"}}'
 { [ "$RC" -eq 2 ] && [[ "$OUT" == *"through the shell"* ]]; } && ok "Codex protect-config blocks shell apply_patch from sub" \
   || bad "Codex protect-config shell apply_patch rc=$RC out=$OUT"
-run_wired_merged "$FIX" "${codex_cmds[0]}" '{"tool_name":"Bash","tool_input":{"command":"git status"}}'
+run_wired_merged "$FIX" "$CODEX_PC_CMD" '{"tool_name":"Bash","tool_input":{"command":"git status"}}'
 [ "$RC" -eq 0 ] && ok "Codex protect-config allows an ordinary shell command from sub" \
   || bad "Codex protect-config git status rc=$RC out=$OUT"
 
 echo 'y' > "$FIX/src2.ts"
-run_wired_stdout "$FIX" "${codex_cmds[4]}" '{"stop_hook_active":false}'
+run_wired_stdout "$FIX" "$CODEX_STOP_CMD" '{"stop_hook_active":false}'
 { echo "$OUT" | grep -qE '"decision": *"block"' && echo "$OUT" | grep -q 'lint failed'; } \
   && ok "Codex stop-check blocks failing gate from sub" \
   || bad "Codex stop-check block rc=$RC out=$OUT"

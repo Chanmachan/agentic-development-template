@@ -27,6 +27,7 @@ PAIRS=(
   ".claude/hooks/protect-config.sh:.codex/hooks/protect-config.sh"
   ".claude/hooks/lib/profile.sh:.codex/hooks/lib/profile.sh"
   ".claude/hooks/git-guard.sh:.codex/hooks/git-guard.sh"
+  ".claude/hooks/protect-shell.sh:.codex/hooks/protect-shell.sh"
 )
 
 # suggest-compact.mjs is deliberately NOT paired: the two harnesses gate it at

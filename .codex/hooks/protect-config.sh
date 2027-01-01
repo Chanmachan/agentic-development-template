@@ -35,8 +35,9 @@ fi
 #
 # Classification is delegated to is_protected_path() (scripts/lib/protected.sh),
 # the shared source of truth also used by the other two harnesses. It evaluates:
-#   1. .env / .env.<env> (case-insensitive, normalized) → block, EXCEPT
-#      .env.example → allow
+#   1. secret files (is_secret_path: .env / .env.<env> except .env.example,
+#      keys, credentials; case-insensitive, normalized) → block, even with a
+#      suffix from 2
 #   2. *.example / *.sample / *.template suffix → allow (industry-standard
 #      template files, e.g. tsconfig.json.example)
 #   3. PROTECTED_PATTERNS substring (case-insensitive) → block (configs,
