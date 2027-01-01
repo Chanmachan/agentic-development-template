@@ -117,7 +117,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 ├── .claude/
 │   ├── settings.json      # Claude Code Hook & permission settings
 │   ├── rules/             # git.md / tasks.md / comments.md / pitfalls.md / model-roles.md (always-loaded),
-│   │                      # pitfalls-<domain>.md (paths-scoped, when present)
+│   │                      # adr.md (paths-scoped), pitfalls-<domain>.md (paths-scoped, when present)
 │   ├── agents/            # Subagents (planner, code-reviewer, investigator, enumerator)
 │   │   └── reviewers/     # Per-perspective review subagents (correctness, security, tests, performance, readability, docs-adr)
 │   ├── skills/            # On-demand skills (spec-interview, plan-mode, tdd, mutation-testing, code-review,
@@ -171,7 +171,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │
 ├── scripts/
 │   ├── check.sh             # ★ The one entry point for project checks, harness tests, and shellcheck (ADR 0015)
-│   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
+│   ├── check-doc-health.sh  # Checks AGENTS.md / CLAUDE.md line counts & broken file references
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
 │   ├── grok-worker.sh       # Launch the default implementation worker (Grok Build) and check what it changed
 │   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
@@ -207,7 +207,7 @@ These run automatically when the configured agent writes code:
 | Before commit (Lefthook `commit-msg`) | `bash scripts/check-commit-msg.sh` rejects commit messages that don't follow `.claude/rules/git.md` (`prefix: description`, single line, no agent trailers; editor comment lines ignored; `Merge`/`Revert` exempted) |
 | On every PR / push to `main` (GitHub Actions) | Agent-independent backstop: doc-health and `bash scripts/check.sh all` run in CI regardless of whether local hooks ran — see ADR 0007 and ADR 0015 |
 
-`check-doc-health.sh` emits WARN (non-blocking) on ADR staleness based on `DOC_HEALTH_WARN_DAYS` (default `14`) and `DOC_HEALTH_ERROR_DAYS` (default `30`) days since `Last-validated`; both thresholds only differ in message wording — neither fails the check. Non-numeric values fall back to the default with a WARN.
+`check-doc-health.sh` fails when `AGENTS.md` or `CLAUDE.md` has more than 50 lines. Broken file references only print a WARN and do not fail the check.
 
 ---
 
