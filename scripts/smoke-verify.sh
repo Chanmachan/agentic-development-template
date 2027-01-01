@@ -37,8 +37,6 @@ run_in() {
   local dir="$1"
   local cmd="$2"
   show_run "$cmd"
-  : >"$RUN_OUT"
-  : >"$RUN_ERR"
   bash -c "cd '$dir' && $cmd" >"$RUN_OUT" 2>"$RUN_ERR"
   RC=$?
   printf 'exit: %s\n' "$RC"
@@ -58,26 +56,24 @@ WT2="$TMP/wt2"
 RUN_OUT="$TMP/run.out"
 RUN_ERR="$TMP/run.err"
 
-mkdir -p "$OUTSIDE"
-printf 'smoke-manual-attachment\n' >"$OUTSIDE/manual.txt"
+run_setup "mkdir -p '$OUTSIDE' && printf 'smoke-manual-attachment\n' >'$OUTSIDE/manual.txt'"
 
 section 'setup: bare origin and clone from HEAD'
 run_setup "git init --bare -b main '$BARE'"
 run_setup "git clone --no-hardlinks '$REPO_ROOT' '$CLONE'"
-run_setup "git -C '$CLONE' remote set-url origin '$BARE'"
-git -C "$CLONE" config user.email smoke@test.example
-git -C "$CLONE" config user.name smoke
-run_setup "git -C '$CLONE' push origin HEAD:main"
-mkdir -p "$CLONE/tasks"
-printf 'demo plan for smoke\n' >"$CLONE/tasks/demo-todo.md"
+run_setup "cd '$CLONE' && git remote set-url origin '$BARE'"
+run_setup "cd '$CLONE' && git config user.email smoke@test.example && git config user.name smoke"
+run_setup "cd '$CLONE' && git push origin HEAD:main"
+run_setup "cd '$CLONE' && mkdir -p tasks && printf 'demo plan for smoke\n' >tasks/demo-todo.md"
 run_setup "cd '$CLONE' && bash scripts/sync-tasks.sh upsert demo status=in_progress todo=tasks/demo-todo.md"
-run_setup "git -C '$CLONE' checkout -b feature/smoke"
-mkdir -p "$CLONE/src"
-printf 'smoke-code\n' >"$CLONE/src/smoke.txt"
-git -C "$CLONE" add -A
-git -C "$CLONE" commit -qm 'smoke: code file'
-run_setup "git -C '$CLONE' push -u origin feature/smoke"
+run_setup "cd '$CLONE' && git checkout -b feature/smoke"
+run_setup "cd '$CLONE' && mkdir -p src && printf 'smoke-code\n' >src/smoke.txt && git add -A && git commit -qm 'smoke: code file'"
+run_setup "cd '$CLONE' && git push -u origin feature/smoke"
 SHA="$(git -C "$CLONE" rev-parse HEAD)"
+if [ -z "$SHA" ]; then
+  ng 'HEAD sha empty'
+  exit 1
+fi
 printf 'feature/smoke HEAD sha=%s\n' "$SHA"
 
 section 'step 1: verify.sh status (no evidence yet)'
@@ -97,7 +93,6 @@ fi
 if ! grep -q 'status=FAIL' "$CLONE/tasks/evidence/demo/index.md" 2>/dev/null; then
   STEP2_OK=0
 fi
-STEP2_LOG=""
 STEP2_LOG="$(grep 'kind=run' "$CLONE/tasks/evidence/demo/index.md" 2>/dev/null | tail -1 | sed -n 's/.* log=\([^ ]*\) cmd=.*/\1/p')"
 if [ -z "$STEP2_LOG" ] || [ ! -f "$CLONE/.evidence/demo/$STEP2_LOG" ]; then
   STEP2_OK=0
@@ -137,7 +132,6 @@ LOG_N="$(find "$CLONE/.evidence/demo" -maxdepth 1 -name '*.log' 2>/dev/null | wc
 if [ "$LOG_N" -lt 1 ]; then
   STEP3_OK=0
 fi
-STEP3_LOG=""
 STEP3_LOG="$(grep 'kind=run' "$CLONE/tasks/evidence/demo/index.md" 2>/dev/null | grep 'status=PASS' | tail -1 | sed -n 's/.* log=\([^ ]*\) cmd=.*/\1/p')"
 if [ -z "$STEP3_LOG" ] || [ ! -f "$CLONE/.evidence/demo/$STEP3_LOG" ]; then
   STEP3_OK=0
@@ -159,7 +153,7 @@ else
 fi
 
 section 'step 4: dirty tree refused, manual PASS, worktree pull'
-printf 'dirty\n' >>"$CLONE/src/smoke.txt"
+run_setup "cd '$CLONE' && printf 'dirty\n' >>src/smoke.txt"
 run_in "$CLONE" "bash scripts/verify.sh demo run -- echo should-not-run"
 STEP4_OK=1
 if [ "$RC" -ne 2 ]; then
@@ -168,7 +162,7 @@ fi
 if grep -qF should-not-run "$RUN_OUT"; then
   STEP4_OK=0
 fi
-git -C "$CLONE" checkout -q -- src/smoke.txt
+run_setup "cd '$CLONE' && git checkout -q -- src/smoke.txt"
 run_in "$CLONE" "bash scripts/verify.sh demo manual \"画面を見た\" '$OUTSIDE/manual.txt'"
 if [ "$RC" -ne 0 ]; then
   STEP4_OK=0
@@ -180,8 +174,8 @@ ATTACH_N="$(find "$CLONE/tasks/evidence/demo" -maxdepth 1 -name '*-attachment*' 
 if [ "$ATTACH_N" -lt 1 ]; then
   STEP4_OK=0
 fi
-run_setup "git -C '$CLONE' worktree add -b feature/smoke-wt '$WT2' feature/smoke"
-ln -s "$CLONE/tasks" "$WT2/tasks"
+run_setup "cd '$CLONE' && git worktree add -b feature/smoke-wt '$WT2' feature/smoke"
+run_setup "ln -s '$CLONE/tasks' '$WT2/tasks'"
 run_in "$WT2" "bash scripts/verify.sh demo pull"
 if [ "$RC" -ne 0 ]; then
   STEP4_OK=0
@@ -211,8 +205,6 @@ guard_hook() {
   jq -n --arg command "$HOOK_CMD" '{tool_input: {command: $command}}' >"$JSON_IN"
   show_run "jq -n --arg command '…' '{tool_input: {command: \$command}}' | HOOK_PROFILE=standard bash $HOOK_PATH"
   printf 'command string: %s\n' "$HOOK_CMD"
-  : >"$JSON_OUT"
-  : >"$JSON_ERR"
   bash -c "cd '$CLONE' && HOOK_PROFILE=standard bash '$HOOK_PATH'" <"$JSON_IN" >"$JSON_OUT" 2>"$JSON_ERR"
   GRC=$?
   printf 'exit: %s\n' "$GRC"
@@ -280,23 +272,22 @@ CODEX_GUARD="$CLONE/.codex/hooks/git-guard.sh"
 guard_hook 'step 5 (.claude): gh pr create with evidence' "$CLAUDE_GUARD" 'gh pr create --title t' silent ''
 guard_hook 'step 5 (.codex): gh pr create with evidence' "$CODEX_GUARD" 'gh pr create --title t' silent ''
 
-printf 'more-smoke\n' >>"$CLONE/src/smoke.txt"
-git -C "$CLONE" add -A
-git -C "$CLONE" commit -qm 'smoke: after evidence'
-git -C "$CLONE" push -q origin feature/smoke
+section 'prepare step 6: a new commit without evidence'
+run_setup "cd '$CLONE' && printf 'more-smoke\n' >>src/smoke.txt && git add -A && git commit -qm 'smoke: after evidence' && git push -q origin feature/smoke"
 
 guard_hook 'step 6 (.claude): gh pr create after new commit without evidence' "$CLAUDE_GUARD" \
   'gh pr create --title t' warn '証拠が無い'
 guard_hook 'step 6 (.codex): gh pr create after new commit without evidence' "$CODEX_GUARD" \
   'gh pr create --title t' warn '証拠が無い'
 
-PUSHED_SHA="$(git -C "$CLONE" rev-parse HEAD~1)"
-git -C "$CLONE" branch -f feature/mismatch "$PUSHED_SHA"
-run_setup "git -C '$CLONE' push -f origin feature/mismatch"
-git -C "$CLONE" checkout -q feature/mismatch
-printf 'ahead\n' >>"$CLONE/src/smoke.txt"
-git -C "$CLONE" add -A
-git -C "$CLONE" commit -qm 'smoke: local ahead of origin'
+section 'prepare step 7: feature/mismatch local ahead of origin'
+EVIDENCE_SHA="$(git -C "$CLONE" rev-parse HEAD~1)"
+if [ -z "$EVIDENCE_SHA" ]; then
+  ng 'EVIDENCE_SHA empty'
+  exit 1
+fi
+run_setup "cd '$CLONE' && git branch -f feature/mismatch '$EVIDENCE_SHA' && git push -f origin feature/mismatch"
+run_setup "cd '$CLONE' && git checkout -q feature/mismatch && printf 'ahead\n' >>src/smoke.txt && git add -A && git commit -qm 'smoke: local ahead of origin'"
 
 guard_hook 'step 7 (.claude): gh pr create --head feature/mismatch (local ahead)' "$CLAUDE_GUARD" \
   'gh pr create --head feature/mismatch --title t' block '違います'
@@ -308,20 +299,16 @@ guard_hook 'step 8 (.claude): gh pr create --head no-such-branch' "$CLAUDE_GUARD
 guard_hook 'step 8 (.codex): gh pr create --head no-such-branch' "$CODEX_GUARD" \
   'gh pr create --head no-such-branch --title t' block '手元にありません'
 
-git -C "$CLONE" checkout -q feature/smoke
-git -C "$CLONE" branch feature/smoke-unpushed
+section 'prepare step 9: feature/smoke-unpushed not on GitHub'
+run_setup "cd '$CLONE' && git checkout -q feature/smoke && git branch feature/smoke-unpushed"
 
 guard_hook 'step 9 (.claude): gh pr create --head feature/smoke-unpushed (not on GitHub)' "$CLAUDE_GUARD" \
   'gh pr create --head feature/smoke-unpushed --title t' block 'GitHub にありません'
 guard_hook 'step 9 (.codex): gh pr create --head feature/smoke-unpushed (not on GitHub)' "$CODEX_GUARD" \
   'gh pr create --head feature/smoke-unpushed --title t' block 'GitHub にありません'
 
-git -C "$CLONE" fetch -q origin
-git -C "$CLONE" checkout -q -b docs-only origin/main
-printf 'smoke docs-only\n' >>"$CLONE/docs/smoke-verify-note.md"
-git -C "$CLONE" add docs/smoke-verify-note.md
-git -C "$CLONE" commit -qm 'smoke: docs only'
-run_setup "git -C '$CLONE' push -u origin docs-only"
+section 'prepare step 10: docs-only branch'
+run_setup "cd '$CLONE' && git fetch -q origin && git checkout -q -b docs-only origin/main && printf 'smoke docs-only\n' >>docs/smoke-verify-note.md && git add docs/smoke-verify-note.md && git commit -qm 'smoke: docs only' && git push -u origin docs-only"
 
 guard_hook 'step 10 (.claude): gh pr create on docs-only branch' "$CLAUDE_GUARD" \
   'gh pr create --title t' silent ''

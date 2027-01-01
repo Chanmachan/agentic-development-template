@@ -317,13 +317,12 @@ Two things to know when changing `.codex/hooks.json`:
 - When `check.sh worktree` stops a check at the time limit, it kills that check's process group. A child that moved itself into another process group can keep running.
 - Outside a git repository, or when git itself fails to find the repository (for example, because of `safe.directory`), the stop check does nothing and lets the session end. `check.sh staged` and `check.sh all` fail there and show git's error.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
-- The evidence gate warns after the fact: the warning arrives together with the result of `gh pr create`. It lets the command through when it cannot judge, and it does not see `gh` behind an alias or a variable.
-  - **Codex display:** how the warning shows up in Codex has not been measured.
-  - **Not seen:** `bash -c 'gh pr create …'`.
-  - **Blocked needlessly:** it stops when `--head` is used but not needed — a one-line `git push … && gh pr create --head …` (judged before `push`; split into two commands), `GH_REPO=o/r gh pr create --head …` (`-R o/r` would pass), `cd "$VAR" && gh pr create --head …`, a PR body in `$'…\'…'` that contains `--head <word>`, and `gh pr create --dry-run`.
-  - **Silent when it might speak:** when `--base` names a branch that is not on local `origin/<base>`, comparison falls back to the default branch, so a docs-only change can look like no code change and the gate stays quiet.
-- The evidence gate: a one-line `git commit … && gh pr create` is checked against the commit before the new one; it does not see `gh pr new` or `gh pr -R o/r create`; for `cd "$VAR" && gh pr create` it judges from the folder where the command started, not after `cd`.
-  - **`verify.sh status`:** recording the same commit under different ids in parallel picks the latest row by start order, not finish order; exporting `CDPATH` can make the evidence folder look missing.
+- The evidence gate warns after the fact: the warning arrives together with the result of `gh pr create`. How Codex shows it has not been measured. It lets the command through when it cannot judge, and it reads only the command text:
+  - **Not seen:** `gh` behind an alias or a variable, `bash -c 'gh pr create …'`, `gh pr new`, and `gh pr -R o/r create`.
+  - **Judged from the wrong place:** a one-line `git commit … && gh pr create` is checked against the commit before the new one; `cd "$VAR" && gh pr create` is judged from the folder where the command started.
+  - **Blocked needlessly (only with `--head`):** a one-line `git push … && gh pr create --head …` (it is judged before the push; run the two commands separately), `GH_REPO=o/r gh pr create --head …` (`-R o/r` goes through), `cd "$VAR" && gh pr create --head …` when the branch belongs to another repository, a body written as `$'…\'…'` that contains `--head <word>`, and `gh pr create --dry-run --head …` when the branch is missing or differs.
+  - **Silent when it should warn:** when `--base` names a branch that has no local `origin/<base>`, the gate compares with the default branch instead, so a change that contains code against the real base can pass as docs-only.
+- `scripts/verify.sh status` picks the last record of a commit by start time when the records are under different ids, so a run that started earlier and failed later does not hide a PASS. With `CDPATH` exported it can report that there is no evidence.
 - Evidence proves that something ran, not that it was the right thing: a meaningless command passes, and the files can be written by hand. Reviewers judge the content.
 - `scripts/verify.sh run` refuses `git` and `gh` as the command, but not when they are wrapped (`bash -c`, `env`, a script), and the other guards do not see inside it.
 
