@@ -49,7 +49,6 @@ input="$(cat)"
 raw_command="$(jq -rn 'input | .tool_input.command // empty' <<< "$input" 2>/dev/null)" \
   || block "could not read the hook input as JSON; failing closed."
 [ -z "$raw_command" ] && exit 0
-command_str="${raw_command//"\\"$'\n'/ }"
 
 PR_BODY_FORBIDDEN=(
   'Generated with [Claude Code]'
@@ -67,6 +66,14 @@ pr_body_has_signature() {
     printf '%s' "$1" | grep -Fiq -- "$pat" && return 0
   done
   return 1
+}
+
+join_continued_lines() {
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    NR > 1 { printf "%s", continued ? " " : "\n" }
+    { continued = sub(/\\$/, ""); printf "%s", $0 }
+    END { if (continued) printf "\\" }
+  '
 }
 
 read_segment_words() {
@@ -123,10 +130,10 @@ read_body_file_at_branch_dir() {
   printf '%s' "$content"
 }
 
-collect_body_file_paths() {
+collect_body_file_paths() { # $1=command
   local -a words
   local w next_bf=0 next_f=0
-  read -ra words <<< "${command_str//$'\n'/ }"
+  read -ra words <<< "$(printf '%s' "$1" | tr '\n' ' ')"
   for w in "${words[@]}"; do
     case "$w" in
       --body-file) next_bf=1 ;;
@@ -157,12 +164,13 @@ collect_body_file_paths() {
 }
 
 check_gh_pr_body_signatures() {
-  if pr_body_has_signature "$command_str"; then
+  local joined_command path content sub p
+  joined_command="$(join_continued_lines "$raw_command")" || block "could not read the command of 'gh pr'; failing closed."
+  if pr_body_has_signature "$joined_command"; then
     echo "$gh_pr_block_msg" >&2
     exit 2
   fi
 
-  local path content sub p
   while IFS= read -r path; do
     [ -z "$path" ] && continue
     content="$(read_body_file_at_branch_dir "$path")" || continue
@@ -170,7 +178,7 @@ check_gh_pr_body_signatures() {
       echo "$gh_pr_block_msg" >&2
       exit 2
     fi
-  done < <(collect_body_file_paths)
+  done < <(collect_body_file_paths "$joined_command")
 
   while IFS= read -r sub; do
     [ -z "$sub" ] && continue
@@ -194,7 +202,7 @@ check_gh_pr_body_signatures() {
       echo "$gh_pr_block_msg" >&2
       exit 2
     fi
-  done < <(printf '%s' "$command_str" | grep -oE '\$\(cat[[:space:]]+[^)]+\)|\$\(<[[:space:]]+[^)]+\)' || true)
+  done < <(printf '%s' "$joined_command" | grep -oE '\$\(cat[[:space:]]+[^)]+\)|\$\(<[[:space:]]+[^)]+\)' || true)
 }
 
 enter_dir() { # $1=current dir, $2=target -> ENTERED (unresolvable targets stay at $1)
@@ -230,7 +238,7 @@ prefix_turns_lefthook_off() { # $1=segment, $2=the same segment without its pref
 
 check_hooks_stay_on() {
   if [ "$lefthook_off" -eq 1 ] || [ "$hooks_path_override" -eq 1 ]; then
-    block "switching the git hooks off for 'git $1' (LEFTHOOK=0 / core.hooksPath) is forbidden (AGENTS.md Quality gates: never skip hooks). Fix the underlying lint/typecheck/test failure instead."
+    block "switching the git hooks off for 'git $1' (LEFTHOOK=0 / core.hooksPath) is forbidden (AGENTS.md Quality gates: never skip hooks). Remove LEFTHOOK=0 / -c core.hooksPath from the command and fix the underlying lint/typecheck/test failure instead."
   fi
 }
 
@@ -287,7 +295,7 @@ check_config() { # $1=index of the first word after `config`
       -*) ;;
       *)
         if [ "$key_at" -ge 0 ]; then
-          block "writing core.hooksPath with 'git config' is forbidden: it switches the git hooks off (AGENTS.md Quality gates: never skip hooks)."
+          block "writing core.hooksPath with 'git config' is forbidden: it switches the git hooks off (AGENTS.md Quality gates: never skip hooks). If the path really has to change, ask a human."
         fi
         is_hooks_path_key "${WORDS[i]}" || return 0
         key_at="$i"
@@ -364,11 +372,14 @@ check_git() {
         git_dir="$ENTERED"
         i=$((i + 1))
         ;;
-      -c)
+      -c|--config-env)
         if is_hooks_path_key "${WORDS[i+1]:-}"; then hooks_path_override=1; fi
         i=$((i + 1))
         ;;
-      --git-dir|--work-tree|--namespace|--config-env) i=$((i + 1)) ;;
+      --config-env=*)
+        if is_hooks_path_key "${WORDS[i]#--config-env=}"; then hooks_path_override=1; fi
+        ;;
+      --git-dir|--work-tree|--namespace) i=$((i + 1)) ;;
       -*) ;;
       *) break ;;
     esac
@@ -388,8 +399,8 @@ check_git() {
 # launched from, so reading the branch there misreads a nested-worktree commit as
 # a commit on main and false-blocks it. Only `cd` in *command position* moves
 # this, so a path mentioned inside a commit message never does.
-# Unresolvable targets (bare `cd`, `~/...`, a dir that does not exist) leave it
-# alone, which fails closed.
+# Unresolvable targets (bare `cd`, a variable, a dir that does not exist) leave
+# it alone.
 branch_dir="."
 exported_lefthook_off=0
 
@@ -429,14 +440,18 @@ leave_subshells() { # $1=how many
   done
 }
 
+came_from_substitution() { # $1=segment, $2=the command found in it
+  [[ "$1" != *"${2#*[[:blank:]]}" ]]
+}
+
 check_segment() { # $1=segment
   local seg="$1" stripped outer_dir
   stripped="$(strip_command_prefix "$seg")" || block "could not find the command position; failing closed."
-  case "$stripped" in
-    git\ *|gh\ *|cd|cd\ *|export\ *) ;;
+  case "${stripped%%[[:blank:]]*}" in
+    git|gh|cd|export) ;;
     *) return 0 ;;
   esac
-  if [[ "$seg" != *"${stripped#* }" ]]; then
+  if came_from_substitution "$seg" "$stripped"; then
     outer_dir="$branch_dir"
     check_segments "$stripped"
     branch_dir="$outer_dir"

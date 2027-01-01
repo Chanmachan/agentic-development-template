@@ -214,7 +214,7 @@ holds_protected_path() {
   esac
   case "$fp" in
     '') return 1 ;;
-    scripts | . | '*') return 0 ;;
+    scripts | . | .. | */.. | '*') return 0 ;;
   esac
   for folder in "${PROTECTED_FOLDERS[@]}"; do
     case "$fp" in

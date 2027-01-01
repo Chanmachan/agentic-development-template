@@ -82,7 +82,7 @@ for rel in "$CLAUDE_HOOK" "$CODEX_HOOK"; do
   while IFS='|' read -r name command; do
     run_hook "$hook" "$(claude_input "$command")"
     expect_block "blocks $command" "($name)"
-    [[ "$ERR" == *"Writing the name is enough"*"ask a human"* ]] && ok "explains why $command is stopped" \
+    [[ "$ERR" == *"Writing the name is enough"*"rewrite the command without that name"*"ask a human"* ]] && ok "explains why $command is stopped" \
       || bad "explains why $command is stopped (err=$ERR)"
   done <<'CASES'
 .env|cat .env
@@ -104,6 +104,9 @@ CASES
     HOOK_PROFILE="$profile" run_hook "$hook" "$(claude_input 'cat .env')"
     expect_block "$profile blocks a secret" "(.env)"
   done
+  HOOK_PROFILE=typo run_hook "$hook" "$(claude_input 'cat .env')"
+  { [ "$RC" -eq 2 ] && [ -z "$OUT" ] && [[ "$ERR" == *"unknown HOOK_PROFILE='typo'"*"BLOCKED: "*"(.env)"* ]]; } \
+    && ok "an unknown profile blocks a secret" || bad "an unknown profile blocks a secret (rc=$RC out=$OUT err=$ERR)"
 done
 
 echo "protected files, called by Claude Code"
@@ -195,7 +198,7 @@ for rel in "$CLAUDE_HOOK" "$CODEX_HOOK"; do
   for scan in scan_secret_ref scan_guarded_write; do
     for code in 2 3 127; do
       {
-        printf '%s\n' 'shell_segments() { :; }' 'scan_secret_ref() { return 1; }' 'scan_guarded_write() { return 1; }'
+        printf '%s\n' 'scan_secret_ref() { return 1; }' 'scan_guarded_write() { return 1; }'
         printf '%s() { return %s; }\n' "$scan" "$code"
       } >"$tree/scripts/lib/shell-scan.sh"
       run_hook "$tree/$rel" "$(claude_input ls)"
@@ -207,7 +210,7 @@ for rel in "$CLAUDE_HOOK" "$CODEX_HOOK"; do
   printf '#!/bin/sh\nexit 2\n' >"$TMP/bin ${rel%%/*}/awk"
   chmod +x "$TMP/bin ${rel%%/*}/awk"
   PATH="$TMP/bin ${rel%%/*}:$PATH" run_hook "$REPO_ROOT/$rel" "$(claude_input ls)"
-  expect_block "$rel when awk fails" "could not parse"
+  expect_block "$rel when awk fails" "could not decide"
 
   mkdir -p "$TMP/no jq"
   for tool in bash dirname cat awk tr readlink; do ln -sf "$(command -v "$tool")" "$TMP/no jq/$tool"; done

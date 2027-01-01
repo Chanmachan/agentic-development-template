@@ -2,7 +2,7 @@
 # Fixture tests for .claude/hooks/ (and the mirrored .codex/ ports).
 # Run: bash tests/hooks.test.sh
 set -uo pipefail
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE
+unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE ALLOW_MAIN_COMMIT
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE="${NODE:-node}"
@@ -346,7 +346,8 @@ gg_cases() { # $1=blocked|passes $2=cwd $3=expected reason; one command per line
     line="${line//@WT@/$GG_WT}"
     line="${line//@MAIN@/$GG_MAIN}"
     line="${line//@TMP@/$TMP}"
-    guard "$HOOK" "$line" "$2"
+    line="${line//@TAB@/$'\t'}"
+    HOME="$TMP" guard "$HOOK" "$line" "$2"
     { "$1" && [[ "$OUT" == *"$3"* ]]; } && ok "$1 in ${2##*/}: $line" \
       || bad "$1 in ${2##*/}: $line (rc=$RC out=$OUT)"
   done
@@ -448,6 +449,28 @@ for HOOK in .claude/hooks/git-guard.sh .codex/hooks/git-guard.sh; do
   --no-verify -m x"
   blocked && ok "continuation before --no-verify -> blocked" || bad "must block, rc=$RC out=$OUT"
 
+  pr_blocked "signature joined by a continuation" "gh pr create --title t --body 'Generated with\\
+Cursor'"
+  pr_blocked "continuation after the body file" "gh pr create --title t --body-file $GG_DOC/sig.md \\
+  --draft"
+  pr_blocked "body file named on its own line" "gh pr create --title t --body 'a
+b' --body-file $GG_DOC/sig.md"
+  pr_blocked "tab after gh" "gh"$'\t'"pr create --body 'Generated with Claude Code'"
+  pr_allowed "tab after gh, clean body" "gh"$'\t'"pr create --body 'all good'"
+  pr_blocked "timeout before gh" "timeout 60 gh pr create --body 'Generated with Claude Code'"
+
+  long_body="$(awk 'BEGIN { for (i = 0; i < 1400; i++) print "- changed `a` in (b); see note " i }')"
+  for ending in "" "Generated with Cursor"; do
+    started="$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')"
+    guard "$HOOK" "gh pr create --title t --body '$long_body
+$ending'"
+    took=$(($(perl -MTime::HiRes=time -e 'printf "%d", time * 1000') - started))
+    want=0
+    [ -z "$ending" ] || want=2
+    { [ "$RC" -eq "$want" ] && [ "$took" -lt 3000 ]; } && ok "a 50 KB body ending in [$ending] is judged in $took ms" \
+      || bad "a 50 KB body ending in [$ending]: rc=$RC, $took ms"
+  done
+
   pr_allowed "clean body" "gh pr create --title t --body 'all good'"
   pr_allowed "clean body file" "gh pr create --title t --body-file $GG_DOC/clean.md"
   pr_allowed "signature in echo" "echo 'Generated with Claude Code'"
@@ -473,6 +496,17 @@ git --config-env user.name=HOME commit -m x
 git --exec-path=/x --no-optional-locks commit -m x
 git -C "@WT@" status; git commit -m x
 git -C "@WT@/no such dir" commit -m x
+git@TAB@commit -m x
+/usr/bin/git@TAB@commit@TAB@-m x
+git -C ~/gg-worktree -C ~/gg-main commit -m x
+git -C "~/gg-worktree" commit -m x
+git -C '~/gg-worktree' commit -m x
+cd "~/gg-worktree" && git commit -m x
+cd -P "@WT@/no such dir" && git commit -m x
+timeout 5 git commit -m x
+timeout -k 1 -s KILL 5 git commit -m x
+nice -n 5 git commit -m x
+noglob git commit -m x
 if true; then git commit -m x; fi
 echo done && git commit -F - <<< x
 (cd "@WT@" && git status); git commit -m x
@@ -486,6 +520,15 @@ CASES
 git -C @WT@ commit -m x
 git -C "@WT@" commit -m x
 git -C '@TMP@' -C gg-worktree commit -m x
+git@TAB@-C@TAB@@WT@ commit -m x
+git@TAB@status
+cd@TAB@@WT@ && git commit -m x
+git -C ~/gg-worktree commit -m x
+git -C ~/"gg-worktree" commit -m x
+cd ~/gg-worktree && git commit -m x
+cd -P @WT@ && git commit -m x
+timeout 5 git -C @WT@ commit -m x
+timeout 5 git status
 git --no-pager -C @WT@ -c a.b=c commit -m x
 (cd "@WT@" && git commit -m x)
 cd "@WT@" >/dev/null && git commit -m x
@@ -514,6 +557,9 @@ git commit -an
 git commit --message x -n
 git commit -S -n -m x
 git -C . commit -n -m x
+git@TAB@commit@TAB@-n -m x
+timeout 5 git commit -n -m x
+cd -P @MAIN@ && git commit -n -m x
 git --no-pager commit --no-verify -m x
 (git commit -m x --no-verify)
 /usr/bin/git commit "--no-verify" -m x
@@ -563,6 +609,18 @@ git -c core.hooksPath=/dev/null commit -m x
 git -c CORE.HOOKSPATH= commit -m x
 git -c "core.hookspath=/dev/null" push
 git -c a.b=c -c core.hooksPath=x -C . commit -m x
+git --config-env=core.hooksPath=X commit -m x
+git --config-env core.hooksPath=X commit -m x
+git --config-env=CORE.hookspath=X push
+CASES
+  gg_cases blocked "$GG_WT" 'Remove LEFTHOOK=0 / -c core.hooksPath from the command' <<'CASES'
+LEFTHOOK=0 git commit -m x
+git -c core.hooksPath=/dev/null push
+CASES
+  gg_cases blocked "$GG_WT" 'direct '"'git commit'"' on main' <<'CASES'
+cd -P @MAIN@ && git commit -m x
+cd ~/gg-main && git commit -m x
+git -C ~/gg-main commit -m x
 CASES
   gg_cases blocked "$GG_WT" "writing core.hooksPath" <<'CASES'
 git config core.hooksPath /dev/null
@@ -573,6 +631,13 @@ git config --type path core.hooksPath /tmp/h
 git config set core.hooksPath /tmp/h
 git config set --global core.hooksPath /tmp/h
 git -C . config core.hooksPath x
+git config -f x core.hooksPath y
+git config --file x core.hooksPath y
+git config --file=x core.hooksPath y
+git@TAB@config core.hooksPath x
+CASES
+  gg_cases blocked "$GG_WT" "If the path really has to change, ask a human" <<'CASES'
+git config core.hooksPath /dev/null
 CASES
   gg_cases passes "$GG_WT" '' <<'CASES'
 LEFTHOOK=1 git commit -m x
@@ -582,6 +647,11 @@ export LEFTHOOK=0; export LEFTHOOK=1; git commit -m x
 git config core.hooksPath
 git config core.hooksPath 2>/dev/null
 git config --get core.hooksPath
+git config -f x core.hooksPath
+git config --file x --get core.hooksPath
+git --config-env=user.name=X commit -m x
+git --config-env user.name=core.hooksPath commit -m x
+git --config-env=core.hooksPath=X status
 git config --global --get core.hooksPath
 git config get core.hooksPath
 git config --unset core.hooksPath
@@ -659,7 +729,8 @@ EOF"
   guard "$HOOK" "bash <<EOF
 git commit --no-verify -m x
 EOF" "$GG_WT"
-  blocked && ok "here-document fed to bash -> blocked" || bad "must block, rc=$RC out=$OUT"
+  { blocked && [[ "$OUT" == *"'git commit --no-verify'/'-n' is forbidden"* ]]; } \
+    && ok "here-document fed to bash -> blocked" || bad "must block, rc=$RC out=$OUT"
 
   guard "$HOOK" "git commit -F - <<'EOF'
 it's a note; git push -f origin main -n
@@ -701,6 +772,11 @@ EOF" "$GG_WT"
   passes && ok "the copy with both libs -> allowed" || bad "the copy must work, rc=$RC out=$OUT"
   printf 'shell_segments() { return 1; }\n' >>"$GG_COPY/scripts/lib/shell-scan.sh"
   gg_copy_blocks "splitting fails" 'split the command'
+  for broken in "segment_words|read the words" "strip_command_prefix|find the command position"; do
+    cp "$REPO_ROOT/scripts/lib/shell-scan.sh" "$GG_COPY/scripts/lib/"
+    printf '%s() { return 1; }\n' "${broken%%|*}" >>"$GG_COPY/scripts/lib/shell-scan.sh"
+    gg_copy_blocks "${broken%%|*} fails" "${broken#*|}"
+  done
 
   mkdir -p "$TMP/gg-bin"
   for tool in bash cat dirname git awk grep sed tr; do ln -sf "$(command -v "$tool")" "$TMP/gg-bin/$tool"; done

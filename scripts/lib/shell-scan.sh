@@ -16,7 +16,10 @@ END {
   if (mode == "words") {
     gsub(NL, " ", input); read_words(input)
     print opens, closes
-    for (n = 1; n <= words; n++) if (ROLE[n] == "arg") print "=" WORD[n]
+    for (n = 1; n <= words; n++) {
+      if (HOME_AT[n] && ENVIRON["HOME"] != "") WORD[n] = ENVIRON["HOME"] substr(WORD[n], 2)
+      if (ROLE[n] == "arg") print "=" WORD[n]
+    }
     exit
   }
   if (mode == "segments") {
@@ -163,12 +166,13 @@ function add(text) { opened = 1; word = word text; plain = plain text }
 function end_word(last) {
   if (!opened) return
   WORD[++words] = word; PLAIN[words] = plain; ROLE[words] = role; LAST[words] = last
-  word = plain = ""; opened = 0; role = "arg"
+  HOME_AT[words] = from_home
+  word = plain = ""; opened = from_home = 0; role = "arg"
 }
 function read_words(text,   i, c) {
   SOURCE = text
   size = split(text, C, ""); C[size + 1] = ""; C[size + 2] = ""
-  words = subs = opened = broken = quoted = opens = closes = 0
+  words = subs = opened = from_home = broken = quoted = opens = closes = 0
   word = plain = ""; role = "arg"
   for (i = 1; i <= size;) {
     c = C[i]
@@ -178,10 +182,10 @@ function read_words(text,   i, c) {
     else if (c == "$" && C[i + 1] == "(") i = read_sub(i, 2, ")")
     else if (quoted) { add(c); i++ }
     else if (c == SQ) i = read_single(i)
-    else if (c == "(" && C[i + 1] == ")") { word = plain = ""; opened = 0; opens++; closes++; i += 2 }
+    else if (c == "(" && C[i + 1] == ")") { word = plain = ""; opened = from_home = 0; opens++; closes++; i += 2 }
     else if (index(BLANK "()", c)) { end_word(i - 1); opens += c == "("; closes += c == ")"; i++ }
     else if (c == "<" || c == ">" || (c == "&" && C[i + 1] == ">")) i = read_redirect(i)
-    else { add(c); i++ }
+    else { if (c == "~" && !opened && C[i + 1] == "/") from_home = 1; add(c); i++ }
   }
   end_word(size)
   if (broken || quoted) { gsub(/\\?["\047]/, "", text); read_words(text); broken = 1 }
@@ -237,12 +241,13 @@ function command_at(   k, name, option) {
   while (k <= words) {
     name = base(WORD[k])
     if (ROLE[k] != "arg" || WORD[k] ~ /^([A-Za-z_][A-Za-z0-9_]*\+?=|(!|[{]|then|do|else|elif|if|while|until)$)/) { k++; continue }
-    if (name !~ /^(env|command|exec|nohup|time|sudo)$/) return k
+    if (name !~ /^(env|command|exec|nohup|time|sudo|timeout|nice|noglob)$/) return k
     if (name == "command" && WORD[k + 1] ~ /^-[vV]/ && k < words) return k
     for (k++; k <= words && WORD[k] ~ /^-/; k++) {
       option = name " " WORD[k]
-      if (option ~ /^(env (-[uC]|--unset|--chdir)|sudo -[ugCDRThpr]|exec -a)$/) k++
+      if (option ~ /^(env (-[uC]|--unset|--chdir)|sudo -[ugCDRThpr]|exec -a|timeout (-[sk]|--signal|--kill-after)|nice (-n|--adjustment))$/) k++
     }
+    if (name == "timeout") k++
   }
   return k
 }
@@ -272,13 +277,17 @@ function secret_segment(depth,   k, code) {
   k = git_verb()
   if (command == "git" && ARG[k] == "commit") mark(k + 1, "^(--message|-[apsvqenzio]*m)$", "^(--message=|-[apsvqenzio]*m)", "message")
   if (command == "gh") mark(1, "^(--body|--title|-b|-t)$", "^--(body|title)=", "message")
+  if (command == "gh") mark(1, "^(--jq|-q)$", "^(--jq=|-q)", "jq")
   if (kind_of(command) == "code") mark(1, "^(-[A-Za-z0-9]*[ceEp]|--eval|--print)$", "^$", "code")
   code = shell_code_at()
   if (code && depth < NESTING && !broken) { USE[ARG_AT[code]] = "shell"; push(ARG[code], depth + 1) }
   for (k = 1; k <= words; k++) {
     if (USE[k] == "shell" || (USE[k] == "message" && WORD[k] !~ /\$\(|`/)) continue
     if (USE[k] == "code") scan_code(PLAIN[k])
-    else scan_names(PLAIN[k], command == "jq" ? "jq" : "")
+    else {
+      if (USE[k] == "jq") sub(/^-q/, "", PLAIN[k])
+      scan_names(PLAIN[k], USE[k] == "jq" || command ~ /^(jq|yq)$/ ? "jq" : "")
+    }
   }
 }
 function mark(k, before_value, with_value, use) {
@@ -314,13 +323,21 @@ function write_segment(depth,   k, code) {
   else if (command == "dd") { for (k = 1; k <= args; k++) if (sub(/^of=/, "", ARG[k])) file(ARG[k]) }
   else if (command == "git") {
     k = git_verb()
-    if (ARG[k] ~ /^(checkout|restore|rm)$/) files(k + 1, ARG[k] == "rm")
+    if (ARG[k] ~ /^(checkout|restore|rm)$/ && !only_unstages(k)) files(k + 1, 1)
     if (ARG[k] == "mv") copy(k + 1, "mv")
   }
   if (depth >= NESTING) return
   if (command == "eval") push(args_from(1), depth + 1)
   code = shell_code_at()
   if (code) push(broken ? args_from(code) : ARG[code], depth + 1)
+}
+function only_unstages(k,   staged) {
+  if (ARG[k] != "restore") return 0
+  for (k++; k <= args && ARG[k] != "--"; k++) {
+    if (ARG[k] ~ /^(--worktree|-[A-Za-z]*W[A-Za-z]*)$/) return 0
+    if (ARG[k] ~ /^(--staged|-[A-Za-z]*S[A-Za-z]*)$/) staged = 1
+  }
+  return staged
 }
 function may_protect(path,   k) {
   path = tolower(path)
@@ -357,6 +374,7 @@ function copy(k, name,   n, from, target, is_folder, joined) {
     if (name != "rsync" && ARG[k] ~ /^(-t|--target-directory)$/) target = ARG[++k]
     else if (sub(/^--target-directory=/, "", ARG[k])) target = ARG[k]
     else if (name == "install" && ARG[k] ~ /^-[mog]$/) k++
+    else if (name == "rsync" && ARG[k] ~ /^(-[ef]|--rsh|--filter|--(in|ex)clude(-from)?|--files-from)$/) k++
     else if (ARG[k] !~ /^-/) from[++n] = ARG[k]
   }
   if (target == "" && n == 1 && name == "ln") target = "."
@@ -365,12 +383,16 @@ function copy(k, name,   n, from, target, is_folder, joined) {
   sub(/\/+$/, "", target)
   for (k = 1; k <= n; k++) {
     if (name == "mv") { file(from[k]); folder(from[k]) }
+    if (gives_contents(from[k], name)) folder(target)
     joined = from[k]
     sub(/\/+$/, "", joined)
     joined = target "/" base(joined)
-    if (is_folder) file(joined)
-    else if (may_protect(joined)) emit("into", target, base(joined))
+    if (is_folder) { file(joined); folder(joined) }
+    else if (may_protect(joined) || base(joined) in FOLDER) emit("into", target, base(joined))
   }
+}
+function gives_contents(path, name) {
+  return path ~ /(^|\/)\.\/*$/ || base(path) ~ /[*?]/ || (name ~ /^(cp|rsync)$/ && path ~ /\/$/)
 }
 '
 
@@ -391,7 +413,7 @@ _first_guarded() {
       into)
         [ -d "$path" ] || holds_protected_path "$path" || continue
         path="$path/$name"
-        is_protected_path "$path" || continue
+        is_protected_path "$path" || holds_protected_path "$path" || continue
         ;;
       *) continue ;;
     esac

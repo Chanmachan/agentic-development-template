@@ -74,14 +74,14 @@ for HOOK in "${HOOKS[@]}"; do
   for p in "/repo/.claude/hooks/git-guard.sh" "/repo/scripts/grok-worker.sh" "/repo/scripts/lib/shell-scan.sh" \
            "/repo/.claude/settings.local.json" "/repo/.codex/config.toml" "/repo/lefthook-local.yml"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
-    [ "$RC" -eq 2 ] && ok "deny guard file $p" || bad "$p should deny (rc=$RC out=$OUT)"
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny guard file $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
 
   for p in "/repo/server.pem" "/repo/server.key" "/repo/apns.p8" "/repo/cert.p12" "/repo/cert.pfx" \
            "/repo/id_rsa" "/repo/id_ed25519" "/repo/id_ecdsa" "/repo/credentials.json" "/repo/Credentials.JSON" \
            "/repo/.pgpass" "/repo/.netrc" "/repo/.npmrc" "/home/u/.aws/credentials" "/home/u/.ssh/id_work"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
-    [ "$RC" -eq 2 ] && ok "deny secret file $p" || bad "$p should deny (rc=$RC out=$OUT)"
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny secret file $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
 
   for p in "/repo/package.json" "/repo/tests/grok-worker.test.sh" "/repo/docs/a.md" "/repo/.npmrc.example" \
