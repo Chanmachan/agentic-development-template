@@ -319,6 +319,7 @@ Two things to know when changing `.codex/hooks.json`:
 - The evidence gate warns after the fact: the warning arrives together with the result of `gh pr create`. It lets the command through when it cannot judge, and it does not see `gh` behind an alias or a variable.
 - Evidence proves that something ran, not that it was the right thing: a meaningless command passes, and the files can be written by hand. Reviewers judge the content.
 - `scripts/verify.sh run` refuses `git` and `gh` as the command, but not when they are wrapped (`bash -c`, `env`, a script), and the other guards do not see inside it.
+- The evidence gate: a one-line `git commit … && gh pr create` is checked against the commit before the new one; it does not see `gh pr new` or `gh pr -R o/r create`; for `cd "$VAR" && gh pr create` it judges from the folder where the command started, not after `cd`.
 
 See ADR 0009 for what was measured and what remains unverified.
 
