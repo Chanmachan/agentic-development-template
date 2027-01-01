@@ -133,7 +133,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │       ├── git-guard.sh       # Block main commits / skipped git hooks / force-push at main / PR body signatures (PreToolUse:Bash)
 │       ├── protect-shell.sh   # Block shell commands that name secrets; ask or block on writes to protected files (PreToolUse:Bash)
 │       ├── worktree-setup.sh  # Auto-sync tasks/ symlink on SessionStart (all profiles, see ADR 0009)
-│       └── suggest-compact.mjs # Suggest /clear when context fills (standard and strict)
+│       └── context-checkpoint.mjs # Ask for a handover when context fills (PreToolUse, Stop; standard and strict)
 │
 ├── .codex/
 │   ├── hooks.json         # Codex hook settings
@@ -174,6 +174,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── check-doc-health.sh  # Checks AGENTS.md line count & ADR freshness
 │   ├── ctx-now.mjs          # Live Claude Code sessions in this repo and their context usage
 │   ├── grok-worker.sh       # Launch the default implementation worker (Grok Build) and check what it changed
+│   ├── lanes.sh             # Optional: list this repo's worktrees with their task, status, branch and PR
 │   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
@@ -198,7 +199,8 @@ These run automatically when the configured agent writes code:
 | After file edit (PostToolUse) | Runs linter/formatter and feeds violations back to the agent |
 | Before config file edit (PreToolUse) | Blocks changes to configs, secrets, lockfiles, and version pins via the shared `scripts/lib/protected.sh` classification (ADR 0008). `*.example` / `*.sample` / `*.template` are allowlisted |
 | On completion (Stop) | Runs `scripts/check.sh worktree` on the uncommitted changes. If it fails, the agent is sent back to fix it once per response (Cursor: twice by default); after that the session can end even if the check still fails. Project files run the language's checks (see "Configure hooks for your language"); harness files run shellcheck and the tests that name them; docs-only changes run nothing. It fails after 540 seconds in total. If the language cannot be detected, it blocks and explains what to do |
-| Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
+| Before any tool use (PreToolUse, standard and strict) | `context-checkpoint` tells the agent once per stage that its context has grown and that it should wrap up at the end of the current slice. Work is not interrupted. It reads the **real token usage** recorded in the transcript, not the transcript's byte size, and stays silent inside subagents and Grok Build |
+| On completion (Stop, standard and strict; Claude Code only) | `context-checkpoint` sends the agent back once per stage to write a handover before it ends: a lane (a session in a linked worktree) updates its resume memo and reports to the PM, and any other session asks you to run `/clear`. See "Context checkpoint" and ADR 0018 |
 | Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1`. On `gh pr create` it also looks for evidence recorded by `scripts/verify.sh` for the PR's commit: missing evidence only produces a warning, while a `--head` branch that is missing or differs between local and GitHub is blocked |
 | Before a Bash tool call (PreToolUse) | `protect-shell` blocks any command that names a secret file (`cat .env`, `bash -c 'cat .env'`), even one that only mentions the name; commit messages and `gh` titles and bodies are exempt. For a command that writes to a protected file, Claude Code asks you first, and Codex and Grok block. Cursor's own hook covers secret files only. Allow it only to apply a change you have already approved. See ADR 0016 |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
@@ -244,10 +246,10 @@ Hooks are gated by `HOOK_PROFILE` (default `standard`). Set it per session to di
 | Profile | Active hooks | Use when |
 |---------|--------------|----------|
 | `minimal` | post-lint | Prototyping, demos, external repos |
-| `standard` (default) | post-lint, protect-config, protect-shell, stop-check, suggest-compact, git-guard | Day-to-day development |
+| `standard` (default) | post-lint, protect-config, protect-shell, stop-check, context-checkpoint, git-guard | Day-to-day development |
 | `strict` | all of standard (+ future hooks) | Pre-release, hardening branches |
 
-The SessionStart `tasks/` setup runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `suggest-compact` runs only under the `strict` profile.
+The SessionStart `tasks/` setup runs on all profiles (ADR 0009), independent of `HOOK_PROFILE`. On Codex, `context-checkpoint` runs only under the `strict` profile.
 
 ```bash
 HOOK_PROFILE=minimal claude     # loosen Claude Code
@@ -256,20 +258,33 @@ HOOK_PROFILE=minimal codex      # loosen Codex
 HOOK_PROFILE=strict codex       # tighten Codex
 ```
 
-`suggest-compact.mjs` reads **real token usage** from the transcript (`message.usage`, sidechains excluded). When one response called the model more than once (`usage.iterations`), the top-level usage is a sum over those calls, so only the last `type: "message"` entry is counted.
+### Context checkpoint
 
-It nudges at two points, 200k and 280k tokens by default:
+`context-checkpoint.mjs` reads **real token usage** from the transcript (`message.usage`, sidechains excluded). When one response called the model more than once (`usage.iterations`), the top-level usage is a sum over those calls, so only the last `type: "message"` entry is counted.
+
+It has two stages. At each one it speaks once while the agent is working, and once more when the agent tries to finish, where it sends the agent back to write a handover:
 
 | Variable | Effect |
 |----------|--------|
-| `SUGGEST_COMPACT_THRESHOLD` | First point. Unset: 70% of `SUGGEST_COMPACT_WINDOW`, or `200000` when that is unset too |
-| `SUGGEST_COMPACT_THRESHOLD_2` | Second point. Unset, or not above the first: midway between the first point and `SUGGEST_COMPACT_WINDOW`, or 1.4 × the first point when the window is unset or not above it |
-| `SUGGEST_COMPACT_WINDOW` | Context window size; no default. `1000000` restores the earlier 700k / 850k |
-| `SUGGEST_COMPACT_STATE_DIR` | Where the once-per-point stamp files go. Unset: the OS temp directory |
+| `CONTEXT_CHECKPOINT_SOFT` | First stage, in tokens. Unset: `200000` or 50% of the model's context window, whichever is smaller |
+| `CONTEXT_CHECKPOINT_HARD` | Second stage. Unset: `280000` or 70% of the window, whichever is smaller. If it is not above the first stage, 1.4 × the first stage is used |
+| `CONTEXT_CHECKPOINT_RESET` | Dropping below this re-arms both stages. Unset: `160000` or 40% of the window, whichever is smaller. If it is not below the first stage, 0.8 × the first stage is used |
+| `CONTEXT_CHECKPOINT_STATE_DIR` | Where the once-per-stage stamp files go. Unset: the OS temp directory |
 
-Each point speaks once per session, and jumping straight past the second point uses up the first. Dropping back below the first point (for example after `/compact`) re-arms both. If the stamp file that records this cannot be created, the hook stays silent; input without a `session_id` speaks every time. The Codex port is only tested against Claude-format fixtures; whether it can read real Codex transcripts is unverified.
+The window size comes from the hook input. If it is missing, the token numbers are used as they are. The old `SUGGEST_COMPACT_*` variables no longer have any effect, and `SUGGEST_COMPACT_WINDOW` has no replacement.
 
-`ctx-now.mjs` lists **live** Claude Code sessions that were started in any worktree of this repository and prints their context usage with the same threshold variables as above. It always exits 0 and reports unreadable state on stdout instead of failing. Sessions are selected by their initial working directory (not the current `cd`). It reads Claude Code’s undocumented on-disk session files (`sessions/*.json` and `projects/*/*.jsonl`), so a Claude Code upgrade can break it; the shape was checked on 2.1.357. Codex and Cursor sessions are not shown.
+What to expect:
+
+- **A linked worktree counts as a lane.** The hook tells a session in a linked worktree to report to its PM, or to ask you for `/clear` when there is none. In the main checkout it asks for `/clear` directly.
+- **It never stops the agent twice in a row.** The end of the extra turn always goes through, and `stop-check` does not run there either. The message therefore tells the agent to run `bash scripts/check.sh worktree` itself if it changed tracked files or `stop-check` had failed.
+- **Interrupting the extra turn uses up that stage.** The next one comes at the second stage, or after usage has dropped below the reset point.
+- **The first stage does not stop a session with background work still running.** The second stage does.
+- **With `claude -p`, the final output can become the handover message** instead of the answer. For long unattended runs, raise the stages: `CONTEXT_CHECKPOINT_SOFT=900000 claude -p "..."`.
+- If the usage cannot be read, the stamp file cannot be created, or the input has no `session_id`, the hook stays silent.
+
+On Codex the hook only speaks while the agent is working; it does not stop the end of a turn. It reads the usage and the window from Codex's own session records. Codex runs project hooks only after you trust them: `codex exec --trust` trusts the project but not its hooks, so open `/hooks` in an interactive Codex session to review and trust them. Codex skips a new or changed hook until you do. Codex does not tell hooks whether they run inside a subagent, so a subagent can still use up the notice there.
+
+`ctx-now.mjs` lists **live** Claude Code sessions that were started in any worktree of this repository and prints their context usage. It uses `CONTEXT_CHECKPOINT_SOFT` and `CONTEXT_CHECKPOINT_HARD` when they are set; otherwise it always marks 200k and 280k, because it does not know each session's window size. `pm-boot.sh` shows the same numbers. It always exits 0 and reports unreadable state on stdout instead of failing. Sessions are selected by their initial working directory (not the current `cd`). It reads Claude Code’s undocumented on-disk session files (`sessions/*.json` and `projects/*/*.jsonl`), so a Claude Code upgrade can break it; the shape was checked on 2.1.357. Codex and Cursor sessions are not shown.
 
 The listing is scoped to the **repository you run the command in** (via `git worktree list`). A session counts as live when its stored pid still exists; if a stale session file’s pid was reused by another process, that row can be a false positive. Sessions started in a **nested git repo** inside that tree still appear when their initial cwd falls under a worktree root.
 
@@ -413,6 +428,12 @@ At the start of a PM orchestration session, run `bash scripts/pm-boot.sh` for a 
 
 ```bash
 bash scripts/pm-boot.sh
+```
+
+To see which worktree belongs to which task, run `bash scripts/lanes.sh`. It prints one line per worktree of this repository with its task, status, branch, and PR, and marks worktrees that remain after their task is done. It only reads. If Orca (an external app that runs several sessions and worktrees side by side) is running, each agent's state is added; without it that column is `-`. It is optional, and it is separate from `tasks/reference/lanes.json`, which tracks shared resources.
+
+```bash
+bash scripts/lanes.sh
 ```
 
 Implementation briefs go to Grok Build by default, launched only through `scripts/grok-worker.sh`. Usage, exit codes, and known limits are in the orchestration skill (`.claude/skills/orchestration/SKILL.md`); the exceptions that go to a Claude subagent are in `.claude/rules/model-roles.md`.
