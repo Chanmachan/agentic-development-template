@@ -288,6 +288,60 @@ compare_between_markers \
   "3. **Draft the plan**" \
   "## Rules"
 
+plan_mode_approval_list_path_a="$REPO_ROOT/.claude/skills/plan-mode/SKILL.md"
+plan_mode_approval_list_path_b="$REPO_ROOT/.agents/skills/plan-mode/SKILL.md"
+plan_mode_approval_list_start_pat='- 記録に .承認の一覧: 当たる'
+plan_mode_approval_list_end_pat='- 計画への指摘があれば'
+if [ ! -f "$plan_mode_approval_list_path_a" ] || [ ! -f "$plan_mode_approval_list_path_b" ]; then
+  bad "plan-mode approval list section: plan-mode SKILL.md missing"
+else
+  plan_mode_approval_list_start_a="$(grep -n -e "$plan_mode_approval_list_start_pat" "$plan_mode_approval_list_path_a" | head -1 | cut -d: -f1)"
+  plan_mode_approval_list_end_a="$(grep -n -e "$plan_mode_approval_list_end_pat" "$plan_mode_approval_list_path_a" | head -1 | cut -d: -f1)"
+  plan_mode_approval_list_start_b="$(grep -n -e "$plan_mode_approval_list_start_pat" "$plan_mode_approval_list_path_b" | head -1 | cut -d: -f1)"
+  plan_mode_approval_list_end_b="$(grep -n -e "$plan_mode_approval_list_end_pat" "$plan_mode_approval_list_path_b" | head -1 | cut -d: -f1)"
+  if [ -z "$plan_mode_approval_list_start_a" ] || [ -z "$plan_mode_approval_list_end_a" ] \
+    || [ -z "$plan_mode_approval_list_start_b" ] || [ -z "$plan_mode_approval_list_end_b" ]; then
+    bad "plan-mode approval list section: missing approval-list bullets (start_a=$plan_mode_approval_list_start_a end_a=$plan_mode_approval_list_end_a start_b=$plan_mode_approval_list_start_b end_b=$plan_mode_approval_list_end_b)"
+  elif [ "$plan_mode_approval_list_start_a" -gt "$plan_mode_approval_list_end_a" ] \
+    || [ "$plan_mode_approval_list_start_b" -gt "$plan_mode_approval_list_end_b" ]; then
+    bad "plan-mode approval list section: start line must precede end line"
+  else
+    plan_mode_approval_list_block_a="$(sed -n "${plan_mode_approval_list_start_a},${plan_mode_approval_list_end_a}p" "$plan_mode_approval_list_path_a")"
+    plan_mode_approval_list_block_b="$(sed -n "${plan_mode_approval_list_start_b},${plan_mode_approval_list_end_b}p" "$plan_mode_approval_list_path_b")"
+    if [ -z "$plan_mode_approval_list_block_a" ] || [ -z "$plan_mode_approval_list_block_b" ]; then
+      bad "plan-mode approval list section: empty range"
+    elif [ "$plan_mode_approval_list_block_a" = "$plan_mode_approval_list_block_b" ]; then
+      ok "plan-mode approval list section: bullets match"
+    else
+      bad "plan-mode approval list section: bullets differ —
+$(diff -u <(printf '%s\n' "$plan_mode_approval_list_block_a") <(printf '%s\n' "$plan_mode_approval_list_block_b") || true)"
+    fi
+  fi
+fi
+
+DEV_FLOW_REF="docs/specs/dev-flow.md"
+for dev_flow_doc in \
+  "AGENTS.md" \
+  "CLAUDE.md" \
+  ".claude/rules/tasks.md" \
+  ".claude/rules/model-roles.md" \
+  ".claude/skills/plan-mode/SKILL.md" \
+  ".agents/skills/plan-mode/SKILL.md" \
+  ".claude/skills/orchestration/SKILL.md" \
+  ".cursor/README.md"
+do
+  dev_flow_path="$REPO_ROOT/$dev_flow_doc"
+  if [ ! -f "$dev_flow_path" ]; then
+    bad "$dev_flow_doc: missing — expected reference to $DEV_FLOW_REF"
+    continue
+  fi
+  if grep -Fq "$DEV_FLOW_REF" "$dev_flow_path"; then
+    ok "$dev_flow_doc: references $DEV_FLOW_REF"
+  else
+    bad "$dev_flow_doc: missing reference to $DEV_FLOW_REF"
+  fi
+done
+
 echo
 echo "----------------------------------------"
 echo "PASS=$PASS  FAIL=$FAIL"

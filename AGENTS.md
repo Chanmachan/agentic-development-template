@@ -10,7 +10,7 @@
 - Do not start implementation before reading:
     - `docs/spec.md`
     - relevant ADRs in `docs/adr/`
-- Plan → approval → implement. Never start coding without a plan.
+- Plan → plan review → implement. Never start coding without a plan, except for the small changes the `plan-mode` skill exempts. When you may start, what a human must approve, and the check before a push: `docs/specs/dev-flow.md` chapter 4.
 - Implementation work goes on a feature branch (see `.claude/rules/git.md`), never directly on `main`.
 - Track every task per `.claude/rules/tasks.md`: each task has its own plan (`tasks/{id}-todo.md`), notes (`tasks/{id}-notes.md`) and worker briefs (`tasks/{id}-brief-{n}.md`), and `tasks/tasks.jsonl` is the status registry. There is no privileged single todo.md. Out-of-scope gaps: see backlog conventions in `.claude/rules/tasks.md`.
 

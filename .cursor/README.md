@@ -13,12 +13,12 @@ Grok が既定で使うのは `.cursor/rules/` だけです(フックは下の�
 ## 2つの運用モード
 
 ### モードA: Claude / Codex で一気通貫(従来どおり)
-これまで通り。計画 → 承認 → 同じエージェントが実装 → commit。何も変わりません。
+これまで通り。計画 → 計画レビュー (要るときは承認) → 同じエージェントが実装 → commit。何も変わりません。
 
 ### モードB: 計画は Claude/Codex、実装は Composer(分業)
 重い実装フェーズを安価で速い Composer に出すモード。既定は Grok Build、手で進めたいときは Cursor IDE。
 
-1. **計画(Claude/Codex)**: いつも通り `tasks/<id>-todo.md` に計画を書き、**承認を得る**。承認後に指示書 `tasks/<id>-brief-1.md` を書く。
+1. **計画(Claude/Codex)**: いつも通り `tasks/<id>-todo.md` に計画を書き、**着手してよい状態にする** (`docs/specs/dev-flow.md` の 4 章)。その後に指示書 `tasks/<id>-brief-1.md` を書く。
 2. **実装を渡す**: どちらでも「実装担当」の姿勢は `.cursor/rules/cursor-implementer.mdc`
    (`alwaysApply: true`)が渡すので、書くのは「どの指示書を実装するか」だけでよい。
    - **Grok Build(既定)**: orchestrator が `scripts/grok-worker.sh` で起動する。手で `grok` を起動して
