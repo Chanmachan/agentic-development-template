@@ -34,6 +34,32 @@ PROCEDURE_STRINGS=(
   '迷ったら残して報告する'
 )
 
+APPROVER_STRINGS=(
+  '`git cat-file blob origin/main:scripts/lib/merge-approver.sh | bash -s -- <full sha>`'
+  '出力の 1 行目が `pm` と完全に一致したときだけ `pm`'
+  '空、失敗、読み手が無い、ほかの答えは全部 `human`'
+  '終了コードでは判断しない'
+  '作業フォルダの版は動かさない'
+  '`human`: 人間の承認が要る'
+  '`pm`: 次をすべて満たすときだけ、人間に聞かずに merge してよい'
+  '1 つでも欠けるか、分からなければ `human` と同じ'
+  '自分が PM で、指名された時のユーザの原文と時刻を'
+  '推測で書かない'
+  'この PR を作ったレーンでも、実装した本人でもない'
+  '`承認の一覧: 当たらない — <理由>` の行がある'
+  '`当たる` か、行が無ければ `human`'
+  '上の `verify.sh status` が rc 0'
+  'main のチェックアウトで動かしている'
+  '記録の「承認」に 1 行書く: PR 番号、full sha、読み手の理由、`承認の一覧` の行、指名の原文と時刻'
+  '書いてから merge する'
+  '承認者は読まない'
+  '承認者が `pm` だったことと、記録に書いた行も、ユーザに事後報告する'
+)
+
+extract_section() {
+  awk -v heading="## $2" '/^## / { inside = (index($0, heading) == 1) } inside' "$1"
+}
+
 extract_procedure_block() {
   local path="$1"
   awk '/^## 手順$/,/^## 使い方$/ { if ($0 ~ /^## 使い方$/) exit; print }' "$path"
@@ -244,6 +270,58 @@ check_file() {
   else
     bad "$rel: verify status line missing required phrases on same line"
   fi
+
+  check_approver "$rel" "$path"
+}
+
+expect_in() {
+  if grep -qF -e "$3" <<<"$2"; then
+    ok "$1 contains: $3"
+  else
+    bad "$1 missing: $3"
+  fi
+}
+
+check_approver() {
+  local rel="$1"
+  local path="$2"
+  local steps premise principles s
+  steps="$(extract_section "$path" '手順')"
+  premise="$(extract_section "$path" '前提')"
+  principles="$(extract_section "$path" '原則')"
+
+  for s in "${APPROVER_STRINGS[@]}"; do
+    expect_in "$rel: 手順" "$steps" "$s"
+  done
+
+  if grep -qE 'bash +([^ |]*/)?scripts/lib/merge-approver\.sh' "$path"; then
+    bad "$rel must not run the working copy of merge-approver.sh"
+  else
+    ok "$rel does not run the working copy of merge-approver.sh"
+  fi
+
+  local fetch_line reader_line record_line squash_line
+  fetch_line="$(line_no_in_procedure "$path" 'git fetch origin')"
+  reader_line="$(line_no_in_procedure "$path" 'git cat-file blob origin/main:scripts/lib/merge-approver\.sh')"
+  record_line="$(line_no_in_procedure "$path" '記録の「承認」に 1 行書く')"
+  squash_line="$(line_no_in_procedure "$path" 'gh pr merge <pr> --squash')"
+  if [ -n "$fetch_line" ] && [ -n "$reader_line" ] && [ -n "$record_line" ] && [ -n "$squash_line" ] &&
+    [ "$fetch_line" -lt "$reader_line" ] &&
+    [ "$reader_line" -lt "$record_line" ] &&
+    [ "$record_line" -lt "$squash_line" ]; then
+    ok "$rel: procedure order fetch < reader < record < merge ($fetch_line<$reader_line<$record_line<$squash_line)"
+  else
+    bad "$rel: procedure order fetch/reader/record/merge violated (fetch=$fetch_line reader=$reader_line record=$record_line merge=$squash_line)"
+  fi
+
+  local sha_line
+  sha_line="$(grep -F '承認依頼に書かれた sha と同じ' <<<"$steps" | head -1)"
+  expect_in "$rel: sha line" "$sha_line" '`pm` のときは、代わりに、記録の「承認」に書いた sha と同じ'
+
+  expect_in "$rel: 前提" "$premise" '承認者は既定で人間'
+  expect_in "$rel: 前提" "$premise" '`origin/main` の `.claude/merge-approver.conf`'
+  expect_in "$rel: 原則" "$principles" '`human` では人間の承認、`pm` では手順 2 の条件がそろわなければ merge しない'
+  expect_in "$rel: 原則" "$principles" '迷ったら人間'
 }
 
 for f in "${FILES[@]}"; do
