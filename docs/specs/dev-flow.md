@@ -68,7 +68,7 @@
 - 外部への送信
 - 検査や承認の決まりを緩める変更
 
-当たるか迷ったら人間に聞く。
+当たるか迷ったら人間に聞く。計画を省ける軽い変更でも、一覧に当たれば承認が要る。
 
 **用語**: PM は、ユーザが名指しで進行役に決めたセッション。ほかのセッションへの割り振りと、人間への取り次ぎを受け持つ。記録は `tasks/<id>-notes.md` (無ければ計画)。
 
@@ -78,9 +78,13 @@
 
 - **当たる計画**: 人間の承認の原文と時刻が記録にある時
 - **当たらない計画**: 計画レビューの指摘の採否を記録に書いた時。ユーザが「先に見せて」と言ったときは、承認を待つ
-- **計画を省ける軽い変更**: すぐ
+- **計画を省ける軽い変更**: すぐ (一覧に当たる物を除く)
 
 決まりや手順書に「承認の後」とあり、計画の承認を指すときは、この「着手してよい時」と読む。着手してよくなっても、保護ファイルの反映、push、merge は下の決まりに従う。
+
+### 保護ファイルの反映
+
+保護ファイルは、計画が承認されていても、差分ごとに人間が承認してから書き換える。AI は案を別の場所に作り、差分と sha を見せて待つ。
 
 ### push と PR の作成
 
@@ -89,21 +93,23 @@
 - 自分が管理していない repo: 毎回、人間が承認する
 - 公開か、自分の repo か分からなければ、人間が承認する (`gh repo view --json visibility,viewerPermission` で見る)
 
-公開の repo への push の前には、毎回 `git fetch origin` の後に次を実行し、最後の行が `ok` だけのときに push する。最初の push では、結果を承認の依頼に付ける。
+公開の repo への push の前には、毎回 `git fetch origin` の後に次を実行し、最後の行がちょうど `ok` のときだけ push する。最初の push では、結果を承認の依頼に付ける。
 
 ```bash
 git cat-file blob origin/main:scripts/check-push.sh | bash -s -- <sha>
 ```
 
+この手順は、PR に入る全 commit を `origin/main` の版の検査で見る。`git-guard` は push のたびに、手元の版の検査で、push 先にまだ無い commit を見る。片方だけでは足りない: 手順は AI が飛ばせ、`git-guard` は Cursor と人間の端末では動かない。
+
 固有名の一覧は、git に入れない `tasks/reference/private-names.txt` (1 行 1 語、`#` は注釈) に置く。中身は人間が確かめる。止まったら、AI は出た種類と場所を報告して待つ。公開してよいと人間が決めたら、人間が自分の端末で push する。
 
 ### merge の承認者
 
-設定は `origin/main` の `.claude/merge-approver.conf` の 1 語。保護ファイルなので、変えるのは人間が承認した PR だけ。
+設定は `origin/main` の `.claude/merge-approver.conf` の 1 語。保護ファイルなので、変えるのは人間が承認した PR だけ。`scripts/lib/merge-approver.sh` (読み手) が、この設定と PR の差分から、承認者と理由を答える。判定できなければ `human` と答える。
 
 - `human`: 人間が承認する
-- `pm`: PM が、読み手の答えの理由と自分の指名の原文を記録に書いてから merge し、人間に事後報告する。次のときは `pm` でも人間が承認する
-  - 保護ファイルか、決まりのファイル (`.claude/`・`.agents/`・`.codex/`・`.cursor/`・`.github/`・`scripts/`・`contexts/`・`AGENTS.md`・`CLAUDE.md`・この文書) を変える PR
+- `pm`: PM が、読み手の答えの理由と自分の指名の原文を記録に書いてから merge し、人間に事後報告する。main のチェックアウトで行う (PR の枝では、手順書も PR の版になるため)。次のときは `pm` でも人間が承認する
+  - 保護ファイルか、決まりのファイル (`.claude/`・`.agents/`・`.codex/`・`.cursor/`・`.github/`・`scripts/`・`contexts/`・`AGENTS.md`・`CLAUDE.md`・`CLAUDE.local.md`・`.gitignore`・`Makefile`・`.grok`・`.envrc`・`.mcp.json`・この文書) を変える PR。`.claude/`・`.agents/`・`.codex/`・`.cursor/` と、`AGENTS.md` から `.mcp.json` までは、下の階層の物も含む
   - 記録の `承認の一覧` が `当たる` か、行が無い PR
   - 実際に動かした証拠が無い PR (E1 が証拠を求めない変更を除く)
   - PM が自分で作ったか実装した PR と、PM のいないセッションの PR

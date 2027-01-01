@@ -239,13 +239,11 @@ gh api --method POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/ma
 
 Then confirm that a direct push to `main` is refused. From that point a commit made with `ALLOW_MAIN_COMMIT=1` cannot be pushed directly either. If you rename a CI job, change the ruleset too, or pull requests wait forever. A pull request can also change the CI jobs it is checked by, so read changes under `.github/` before you merge. Whether rulesets work on a private repository depends on your GitHub plan.
 
----
-
 ### Check before a push
 
-A pushed commit cannot be taken back, so `scripts/check-push.sh` looks for secrets (private keys and common token formats) and for names you do not want to publish. It reads added lines, new paths, commit messages, and the branch name, in every commit of the range. It prints only the kind and the place of a hit, never the text. `git-guard` runs it on every `git push` an agent makes.
+A pushed commit cannot be taken back, so `scripts/check-push.sh` looks for secrets (private keys and common token formats) and for names you do not want to publish. It reads added lines, new paths, commit messages, and the branch name, in every commit of the range. It prints only the kind and the place of a hit, never the text. `git-guard` runs it on every `git push` that Claude Code or Codex makes.
 
-Write the private names, such as client names, in `tasks/reference/private-names.txt` in the main checkout: one per line, case-insensitive, `#` for comments. The file is not tracked by git, so **each clone needs its own**; the worktrees of a clone share it. If you have no names to list, leave one comment line:
+Write the private names, such as client names, in `tasks/reference/private-names.txt` in the main checkout: one per line, `#` for comments. Upper and lower case are treated as the same for ASCII letters only. The file is not tracked by git, so **each clone needs its own**; the worktrees of a clone share it. If you have no names to list, leave one comment line:
 
 ```bash
 mkdir -p tasks/reference
@@ -254,13 +252,17 @@ echo '# no private names' > tasks/reference/private-names.txt
 
 Without the file, a push to a public repository, or to one that `gh` cannot confirm as private, is blocked. A push to a private repository is checked for secrets only. The file is protected, so an agent cannot empty it on its own. If a hit is fine to publish, push from your own terminal.
 
-Write the push as a command of its own, with the remote and branch names spelled out. `git commit … && git push`, `git push origin "$BRANCH"`, and `git push --all` are blocked, because the hook runs before the line does and cannot tell what would be pushed.
+Each push first asks its destination, with one `git ls-remote`, which commits it already has, and every other commit is checked. If the destination cannot be reached, does not answer in time, or is more than one URL, the push is blocked.
+
+Write the push as a command of its own, with the remote and branch names spelled out. `git commit … && git push`, `git push origin "$BRANCH"`, and `git push --all` are blocked, because the hook runs before the line does and cannot tell what would be pushed. Annotated tags are blocked too; push them from your own terminal.
 
 ### Choose who approves a merge
 
 `.claude/merge-approver.conf` holds one word. `human` (the default) means that you approve every merge. `pm` lets the session you named as the PM merge ordinary pull requests through `/land-task` and report to you afterwards.
 
-To switch, change the word in a pull request and merge it yourself. Only the version on `origin/main` counts, so a pull request cannot approve itself. Even with `pm`, you still approve pull requests that touch protected files or the rules and scripts of this harness, that fall under the approval list, or that have no evidence. The list and the conditions are in `docs/specs/dev-flow.md`, chapter 4. This is a written procedure, not a lock: running `gh pr merge` directly bypasses it.
+To switch, change the word in a pull request and merge it yourself. Only the version on `origin/main` counts, so a pull request cannot approve itself. Even with `pm`, you still approve some pull requests, for example those that touch protected files or the rules and scripts of this harness, that fall under the approval list, or that have no evidence. The full list and the conditions are in `docs/specs/dev-flow.md`, chapter 4. This is a written procedure, not a lock: running `gh pr merge` directly bypasses it.
+
+---
 
 ## Hook Profiles
 
@@ -342,7 +344,7 @@ Two things to know when changing `.codex/hooks.json`:
 - `protect-shell` and `git-guard` catch slips, not someone working around them. They read the command text:
   - **Not seen by `protect-shell`:** a name hidden behind a glob or a variable (`.en?`), `grep -r`, writes made inside a program (`python3`) or by tools it does not know as writers (`git apply`, `patch`, `curl -o`, `wget -O`, `tar -C`, `find -delete`), some relative paths after `cd`, a folder reached through a glob in the middle (`rm .claude/*/x.sh`), writes behind `xargs`, and here-doc text that is not fed directly to a shell or a script interpreter (`cat <<EOF | bash` counts as text, and so does a `$(…)` inside that text).
   - **Not seen by `git-guard`:** git run inside `bash -c '…'`, `eval`, `xargs`, `cat <<EOF | bash`, a `case` branch, or a substitution in another command (`echo "$(git commit …)"`, `A=$(git push …) ls`); a commit on `main` from a feature worktree when the folder is a variable or `--git-dir` (`git -C "$M" commit`), or after `git checkout main &&` in the same command; `git push -f --all` from a feature branch; and `ALLOW_MAIN_COMMIT=1` counts even when it only appears in the commit message. The check before a push has the same blind spots, and it does not run for Cursor, for your own terminal, with `HOOK_PROFILE=minimal`, or for tools that push by themselves (`gh repo create --push`).
-  - **Not found by `check-push.sh`:** secret formats it does not know, names missing from your list, author names and emails, and text in UTF-16 files. It can also report a public line again when a commit or a merge moves it. Submodules and worktrees of a bare repository are not supported. With `push.followTags=true` or `push.recurseSubmodules` set in your git config, a push also sends annotated tags or submodule commits, and their messages and contents are not read. A commit pushed to a private repository without the list is not checked again if you make the repository public later.
+  - **Not found by `check-push.sh`:** secret formats it does not know, names missing from your list, author names and emails, text in UTF-16 files, a name that differs only in the case of a non-ASCII letter, and a token with a letter or digit right before it. It can also report a public line again when a commit or a merge moves it. Submodules and worktrees of a bare repository are not supported. With `push.followTags=true` or `push.recurseSubmodules` set in your git config, a push also sends annotated tags or submodule commits, and their messages and contents are not read. A commit pushed to a private repository without the list is not checked again if you make the repository public later.
   - **Blocked needlessly:** a command that only names a secret file (`test -f .env`, `rg "id_rsa" scripts`), `cd "$W" && git commit` run from `main` (write the path out), a commit in a repository that the same command creates, whole-folder writes at the repository root or into `scripts/` (`git checkout .`, `cp docs/*.md .`), and writes to a copy in a temp folder that has the same name as a protected file.
 - `protect-shell` asks only when the hook input shows that Claude Code is calling, because Codex runs the command when a hook answers "ask". A Claude Code with a changed `CLAUDE_CONFIG_DIR` is not recognized and gets a block. `scripts/grok-worker.sh` sets `GUARD_ASK=never`, which always turns the question into a block. In `claude -p` nobody can answer, so asking means refusing.
 - Claude Code reads hooks from the `.claude/settings.json` of the folder it was started in. Started in a subfolder, it does not load these guards.
