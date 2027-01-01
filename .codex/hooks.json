@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs\""
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/hooks/context-checkpoint.mjs\""
           }
         ]
       },

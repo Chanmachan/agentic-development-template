@@ -30,10 +30,9 @@ PAIRS=(
   ".claude/hooks/protect-shell.sh:.codex/hooks/protect-shell.sh"
 )
 
-# suggest-compact.mjs is deliberately NOT paired: the two harnesses gate it at
-# different profiles (.claude = standard and strict, .codex = strict only), so
-# byte-equality would be the wrong invariant. Any other divergence between the
-# two copies is unguarded — check it by hand when editing either one.
+# context-checkpoint.mjs is deliberately NOT paired: the two harnesses differ in
+# profile, transcript format and events, so byte-equality would be the wrong
+# invariant. tests/context-checkpoint.test.sh runs the shared behavior on both.
 
 for pair in "${PAIRS[@]}"; do
   a="${pair%%:*}"
