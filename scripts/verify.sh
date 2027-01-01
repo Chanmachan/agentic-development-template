@@ -8,6 +8,7 @@ usage:
   verify.sh <id> manual "<見た事>" <ファイル>  目で見た結果を添付つきで記録する
   verify.sh <id> pull                          記録をこの worktree の .evidence/<id>/ へ写す
   verify.sh status <sha 40 桁>                 その commit の PASS の記録を探す
+                                               終了コード: 0 = あり、1 = 無い、2 = 使い方の誤り、3 = 判定できない
 TXT
   exit 2
 }
@@ -25,7 +26,7 @@ fail() {
 MASK_PY='
 import os, re, shlex, signal, sys
 
-TOKEN = re.compile(rb"(?i)(bearer +)[^\s\"\x27]+")
+TOKEN = re.compile(rb"(?i)(bearer[ \t]+(?:\\*[\"\x27])*)(?:[^\s\"\x27\\]|\\+(?![\"\x27\\]))+")
 LOCAL = rb"[A-Za-z0-9._%+-]"
 EMAIL = re.compile(rb"(?<!" + LOCAL + rb")" + LOCAL + rb"+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 
@@ -82,7 +83,8 @@ if isinstance(todo, str) and todo:
 STATUS_PY='
 import os, re, sys
 
-ROW = re.compile(rb"- result: kind=(?:run|manual) sha=([0-9a-f]{40}) exit=\d+ status=(PASS|FAIL) at=\S+ log=(\S+) cmd=")
+NOT_FOUND = 4
+ROW = re.compile(rb"- result: kind=(?:run|manual) sha=([0-9a-f]{40}) exit=\d+ status=(PASS|FAIL) at=(\S+) log=([0-9a-f]{12}-\d{8}T\d{6}-(?:run|manual)\.log) cmd=")
 
 def search(root, sha):
     try:
@@ -90,8 +92,8 @@ def search(root, sha):
     except FileNotFoundError:
         if os.path.islink(root):
             raise
-        return 4
-    found, problem = False, None
+        return NOT_FOUND
+    lasts, problem = [], None
     for name in ids:
         folder = os.path.join(root, name)
         if not os.path.isdir(folder):
@@ -108,13 +110,19 @@ def search(root, sha):
         except OSError as error:
             problem = error
             continue
-        if last and last.group(2) == b"PASS":
-            found = True
-            log = os.path.join(os.fsencode(folder), last.group(3))
-            sys.stdout.buffer.write(os.fsencode(name) + b" " + log + b"\n")
-    if problem and not found:
-        raise problem
-    return 0 if found else 4
+        if last:
+            lasts.append((name, folder, *last.groups()[1:]))
+    if not lasts:
+        if problem:
+            raise problem
+        return NOT_FOUND
+    newest = max(at for _, _, _, at, _ in lasts)
+    if any(at == newest and result == b"FAIL" for _, _, result, at, _ in lasts):
+        return NOT_FOUND
+    for name, folder, result, _, log in lasts:
+        if result == b"PASS":
+            sys.stdout.buffer.write(os.fsencode(name) + b" " + os.path.join(os.fsencode(folder), log) + b"\n")
+    return 0
 
 try:
     code = search(sys.argv[1], sys.argv[2].encode())
@@ -152,6 +160,12 @@ refuse_symlinks() {
   done
 }
 
+refuse_unignored_copy() {
+  git -C "$TOP" check-ignore -q ".evidence/$ID/index.md" ||
+    refuse ".evidence が git に無視されていません。写しを置くと作業ツリーが汚れるため断りました" \
+      ".gitignore か $MAIN/.git/info/exclude に /.evidence を足してください"
+}
+
 locate() {
   ID="$1"
   [[ "$ID" =~ ^[abcdefghijklmnopqrstuvwxyz0123456789][abcdefghijklmnopqrstuvwxyz0123456789_-]*$ ]] ||
@@ -161,6 +175,7 @@ locate() {
   EVIDENCE="$MAIN/tasks/evidence/$ID"
   COPY="$TOP/.evidence/$ID"
   refuse_symlinks
+  refuse_unignored_copy
   local entry
   entry="$(bash "$(dirname "${BASH_SOURCE[0]}")/sync-tasks.sh" get "$ID")" || refuse "台帳を読めません (scripts/sync-tasks.sh get $ID)"
   [ -n "$entry" ] || refuse "台帳に $ID がありません" "bash scripts/sync-tasks.sh upsert $ID … で行を足してください"
@@ -216,11 +231,14 @@ finish() {
     printf '%s\n' "$reasons" >>"$LOG" || fail "記録を書けません: $LOG"
   fi
   if [ "$rc" -ne 0 ] || [ -n "$reasons" ]; then result=FAIL; fi
-  copy_plan || fail "計画を写せません: $TODO"
   printf -- '- result: kind=%s sha=%s exit=%s status=%s at=%s log=%s cmd=%s\n' \
     "$kind" "$SHA" "$rc" "$result" "$AT" "$STEM.log" "$line" >>"$EVIDENCE/index.md" ||
     fail "index.md に書けません: $EVIDENCE/index.md"
   printf 'verify.sh: %s (exit=%s) %s%s\n' "$result" "$rc" "$LOG" "$reasons" >&2
+  if ! copy_plan; then
+    echo "verify.sh: 計画を写せません: $TODO 直してから verify.sh $ID pull を動かしてください" >&2
+    result=FAIL
+  fi
   if ! copy_evidence; then
     echo "verify.sh: $COPY へ写せません。直してから verify.sh $ID pull を動かしてください" >&2
     result=FAIL
@@ -260,7 +278,7 @@ manual() {
   name="$STEM-attachment"
   ext="${file##*.}"
   if [[ "$ext" =~ ^[A-Za-z0-9]{1,10}$ ]]; then name="$name.$ext"; fi
-  cp "$file" "$EVIDENCE/$name" && hash="$(sha256_of "$EVIDENCE/$name")" || fail "添付を写せません: $file"
+  cp -- "$file" "$EVIDENCE/$name" && hash="$(sha256_of "$EVIDENCE/$name")" || fail "添付を写せません: $file"
   printf '見た事: %s\n添付: %s (元の名前: %s)\nsha256: %s\n' "$line" "$name" "$original" "$hash" >"$LOG" ||
     fail "記録を書けません: $LOG"
   finish manual 0 "$line" ""

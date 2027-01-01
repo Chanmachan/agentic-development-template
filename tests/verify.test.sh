@@ -74,6 +74,16 @@ refused() { rc_is 2 && [ ! -e "$MARKER" ] && [ "$(rows)" -eq 0 ] && grep -qF -- 
 status_finds() { rc_is 0 && [ "$OUT" = "t1 $EVID/$(last_log)" ] && [ -s "$EVID/$(last_log)" ]; }
 status_none() { rc_is 1 && [ -z "$OUT" ]; }
 same_copy() { [ -s "$EVID/index.md" ] && diff -r "$EVID" "$1" >/dev/null; }
+hand_row() {
+  mkdir -p "$MAIN/tasks/evidence/$1"
+  printf -- '- result: kind=run sha=%s exit=0 status=%s at=%s log=%s cmd=true\n' \
+    "$SHA" "$2" "$3" "${4:-$HAND_LOG}" >>"$MAIN/tasks/evidence/$1/index.md"
+}
+next_second() {
+  local now
+  now="$(date +%s)"
+  while [ "$(date +%s)" = "$now" ]; do sleep 0.1; done
+}
 real_copy() { [ -d "$COPY" ] && [ ! -L "$WT/.evidence" ] && [ "$(cd -P "$COPY" && pwd -P)" = "$COPY" ]; }
 
 echo "run: PASS"
@@ -109,6 +119,13 @@ check "a task without a plan still passes" [ "$RC" -eq 0 -a -s "$WT/.evidence/t2
 new_repo
 verify t1 run -- printf '%s' $'a\n- result: kind=run sha=x'
 check "a newline in an argument stays on one row" [ "$RC $(rows) $(wc -l <"$EVID/index.md" 2>/dev/null | tr -d ' ')" = "0 1 1" ]
+verify t1 run -- printf '%s\n' "two words" plain
+check "the row holds the command and its arguments" row_has " cmd=printf '%s\\n' 'two words' plain"
+i=1
+while [ $i -le 40000 ]; do printf '%s ' "$i"; i=$((i + 1)); done >"$OUTSIDE/long"
+verify t1 run -- cat "$OUTSIDE/long"
+check "the fixture is longer than one read" [ "$(wc -c <"$OUTSIDE/long")" -gt 196608 ]
+check "long output without a newline is kept byte for byte" cmp -s "$OUTSIDE/long" "$EVID/$(last_log)"
 echo 'raise SystemExit("hijacked")' >"$WT/shlex.py"
 git -C "$WT" add shlex.py
 git -C "$WT" commit -qm "add shlex.py"
@@ -138,6 +155,23 @@ verify t1 run -- bash -c 'echo x >new.txt'
 check "a file made during the run is FAIL" result_is 1 0 FAIL
 check "the log names the dirty tree" grep -q '作業ツリー' <<<"$(tail -n 1 "$EVID/$(last_log)" 2>/dev/null)"
 
+echo "the plan cannot be copied"
+new_repo
+mkdir "$TMP/repo $N/bin"
+printf '#!/bin/bash\ncase "$*" in *t1-todo.md*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cp)" >"$TMP/repo $N/bin/cp"
+chmod +x "$TMP/repo $N/bin/cp"
+verify t1 run -- true
+next_second
+PATH="$TMP/repo $N/bin:$PATH" verify t1 run -- false
+check "the FAIL is still recorded" [ "$RC $(rows)" = "1 2" ]
+check "the row says FAIL" row_has " exit=1 status=FAIL "
+check "the plan is named" grep -qF "計画を写せません: $MAIN/tasks/t1-todo.md " <<<"$OUT"
+check "the evidence is copied anyway" cmp -s "$EVID/index.md" "$COPY/index.md"
+verify status "$(head_of "$WT")"
+check "the earlier PASS does not hide it" status_none
+PATH="$TMP/repo $N/bin:$PATH" verify t1 run -- true
+check "a PASS stays PASS but the call fails" result_is 1 0 PASS
+
 echo "status"
 new_repo
 sha="$(head_of "$WT")"
@@ -152,6 +186,7 @@ check "another sha is rc 1" status_none
 verify t1 run -- false
 verify status "$sha"
 check "PASS then FAIL is rc 1" status_none
+next_second
 verify t2 run -- true
 verify status "$sha"
 check "another id with PASS is enough" [ "$RC" -eq 0 -a "${OUT%% *}" = t2 ]
@@ -170,6 +205,53 @@ check "FAIL then PASS is rc 0" status_finds
 verify t1 run -- bash -c "echo 'sha=$(head_of "$WT") status=PASS'; exit 1" "x sha=$(head_of "$WT") exit=0 status=PASS at=1 log=x cmd="
 verify status "$(head_of "$WT")"
 check "text inside the command is not read as a result" status_none
+
+new_repo
+SHA="$(head_of "$WT")"
+HAND_LOG="${SHA:0:12}-20270101T000000-run.log"
+hand_row t1 PASS 2027-01-01T00:00:01Z
+hand_row t2 FAIL 2027-01-01T00:00:02Z
+verify status "$SHA"
+check "a later FAIL of another id is rc 1" status_none
+hand_row t1 PASS 2027-01-01T00:00:03Z
+verify status "$SHA"
+check "a PASS after that is rc 0" [ "$RC" -eq 0 -a "$OUT" = "t1 $EVID/$HAND_LOG" ]
+hand_row t2 FAIL 2027-01-01T00:00:03Z
+verify status "$SHA"
+check "PASS and FAIL at the same time is rc 1" status_none
+hand_row t2 PASS 2027-01-01T00:00:02Z
+verify status "$SHA"
+check "every id that ends in PASS is listed" [ "$RC" -eq 0 -a "$OUT" = "t1 $EVID/$HAND_LOG"$'\n'"t2 $MAIN/tasks/evidence/t2/$HAND_LOG" ]
+mkdir -p "$MAIN/tasks/evidence/t3/index.md"
+verify status "$SHA"
+check "PASS next to an unreadable index is rc 0" rc_is 0
+hand_row t2 FAIL 2027-01-01T00:00:04Z
+verify status "$SHA"
+check "a latest FAIL next to an unreadable index is rc 1" status_none
+
+new_repo
+SHA="$(head_of "$WT")"
+for name in ../../../x.log x.log "${SHA:0:12}-20270101T000000-other.log" "${SHA:0:11}-20270101T000000-run.log" \
+  "${SHA:0:12}-20270101-run.log" "${SHA:0:12}-20270101T000000-run.log.txt" "/${SHA:0:12}-20270101T000000-run.log"; do
+  rm -rf "$EVID"
+  hand_row t1 PASS 2027-01-01T00:00:01Z "$name"
+  verify status "$SHA"
+  check "a row with log=$name is not a record" status_none
+done
+rm -rf "$EVID"
+hand_row t1 PASS 2027-01-01T00:00:01Z "${SHA:0:12}-20270101T000000-manual.log"
+verify status "$SHA"
+check "a manual log name is a record" rc_is 0
+
+new_repo
+first="$(head_of "$WT")"
+verify t1 run -- true
+git -C "$WT" commit -q --allow-empty -m second
+verify t1 run -- false
+verify status "$(head_of "$WT")"
+check "FAIL on the second commit is rc 1" status_none
+verify status "$first"
+check "and the first commit keeps its PASS" [ "$RC" -eq 0 -a "${OUT%-*}" = "t1 $EVID/$(grep -F " sha=$first " "$EVID/index.md" | sed -n 's/.* log=\(.*\)-run\.log cmd=.*/\1/p')" ]
 
 new_repo
 mkdir -p "$MAIN/tasks"
@@ -256,6 +338,31 @@ rm "$MAIN/tasks/evidence/t1"
 verify t1 run -- touch "$MARKER"
 check "the same call runs once nothing is wrong" [ "$RC" -eq 0 -a -e "$MARKER" ]
 
+echo ".evidence is not ignored"
+new_repo
+verify t1 run -- echo before
+sed '/^\/\.evidence$/d' "$MAIN/.gitignore" >"$WT/.gitignore"
+git -C "$WT" commit -qam "drop the ignore line"
+git -C "$WT" config core.excludesFile /dev/null
+echo seen >"$OUTSIDE/seen.txt"
+rm -rf "$WT/.evidence"
+not_ignored() { rc_is 2 && [ ! -e "$WT/.evidence" ] && grep -qF ".gitignore" <<<"$OUT" && grep -qF ".git/info/exclude" <<<"$OUT" && grep -qF "/.evidence を" <<<"$OUT"; }
+echo "plan v2" >"$MAIN/tasks/t1-todo.md"
+verify t1 pull
+check "pull is refused" not_ignored
+check "pull leaves the original as it was" [ "$(cat "$EVID/plan.md")" = "plan v1" ]
+rm -r "$MAIN/tasks/evidence"
+verify t1 run -- touch "$MARKER"
+check "run is refused" not_ignored
+check "run starts and makes nothing" [ ! -e "$MARKER" -a ! -e "$MAIN/tasks/evidence" ]
+verify t1 manual "saw it" "$OUTSIDE/seen.txt"
+check "manual is refused" not_ignored
+check "manual makes nothing" [ ! -e "$MAIN/tasks/evidence" ]
+mkdir -p "$MAIN/.git/info"
+echo /.evidence >>"$MAIN/.git/info/exclude"
+verify t1 run -- true
+check "the line in info/exclude is enough" result_is 0 0 PASS
+
 echo "manual"
 new_repo
 printf 'PNG\377 user@example.com' >"$OUTSIDE/shot.png"
@@ -270,6 +377,8 @@ verify t1 manual "saw it" "$OUTSIDE/target"
 check "a folder is refused" refused "ファイル"
 verify t1 manual "saw it" "$OUTSIDE/shot.png"
 check "manual is recorded as PASS" result_is 0 0 PASS
+verify status "$(head_of "$WT")"
+check "manual alone is found by status" status_finds
 check "the row says manual" row_has "kind=manual"
 check "the words are in the log" log_has "saw it"
 hash="$( (shasum -a 256 "$OUTSIDE/shot.png" 2>/dev/null || sha256sum "$OUTSIDE/shot.png") | cut -d' ' -f1)"
@@ -281,6 +390,10 @@ echo "a log" >"$OUTSIDE/server.log"
 verify t1 manual "saw a log" "$OUTSIDE/server.log"
 check "a .log file does not replace the record" log_has "saw a log"
 check "the original and copy agree" same_copy "$COPY"
+echo "dash content" >"$WT/-n.log"
+verify t1 manual "saw a dash" -n.log
+check "a name that starts with - is attached" result_is 0 0 PASS
+check "and its content is saved" grep -qx "dash content" "$EVID/$(last_log | sed 's/\.log$//')-attachment.log"
 
 echo "masking"
 new_repo
@@ -291,23 +404,50 @@ for secret in "12|abc" DEF-9 a.b+c example.co.jp lasttoken; do
   check "'$secret' is not in the log" log_lacks "$secret"
 done
 check "the words around a mask are kept" log_has " end"
+check "the last line without a newline is kept" [ "$(tail -n 1 "$EVID/$(last_log)")" = "tail Bearer [masked]" ]
+check "the index keeps the words around a mask" row_has "_ 'Bearer [masked]' [masked-email]"
 check "a package version is not an address" log_has "react@18.2.0"
 check "the index masks arguments" [ "$(rows)" -eq 1 -a "$(grep -cE 'argtoken|me@example|lasttoken' "$EVID/index.md" 2>/dev/null)" = 0 ]
 verify t1 manual "Bearer seen by me@example.com" "$OUTSIDE/shot.png"
 check "manual words are masked in the log" log_lacks "me@example.com"
 check "manual words are masked in the index" [ "$(rows)" -eq 2 -a "$(grep -c 'me@example' "$EVID/index.md" 2>/dev/null)" = 0 ]
+verify t1 manual "header Bearer s3cret-m here" "$OUTSIDE/shot.png"
+check "a manual token is masked in the log" log_has "見た事: header Bearer [masked] here"
+check "a manual token is masked in the index" row_has " cmd=header Bearer [masked] here"
+while IFS='|' read -r text masked; do
+  text="${text//<TAB>/$'\t'}"
+  masked="${masked//<TAB>/$'\t'}"
+  verify t1 run -- printf '%s\n' "$text"
+  check "the log masks [$masked]" grep -qxF -- "$masked" "$EVID/$(last_log)"
+  check "the index masks [$masked]" [ "$RC $(last_row | grep -c s3cret)" = "0 0" ]
+  check "the index shows the mask for [$masked]" row_has "[masked]"
+done <<'TXT'
+a Bearer "s3cret" z|a Bearer "[masked]" z
+a Bearer 's3cret' z|a Bearer '[masked]' z
+a Bearer<TAB>s3cret z|a Bearer<TAB>[masked] z
+a bearer <TAB> s3cret z|a bearer <TAB> [masked] z
+{\"a\":\"Bearer \\\"s3cret\\\"\"}|{\"a\":\"Bearer \\\"[masked]\\\"\"}
+a Bearer s3\s3cret z|a Bearer [masked] z
+TXT
 
 echo "interrupted"
 new_repo
 for signal in TERM KILL; do
   rm -f "$OUTSIDE/started" "$OUTSIDE/finished"
-  (cd "$WT" && exec bash scripts/verify.sh t1 run -- bash -c "echo begun; touch '$OUTSIDE/started'; sleep 2; touch '$OUTSIDE/finished'") >/dev/null 2>&1 &
+  (cd "$WT" && exec bash scripts/verify.sh t1 run -- bash -c "echo begun; echo \$\$ >'$OUTSIDE/started'; sleep 2; touch '$OUTSIDE/finished'") >/dev/null 2>&1 &
   pid=$!
   i=0
-  while [ ! -e "$OUTSIDE/started" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-  { kill -"$signal" "$pid"; wait "$pid"; } 2>/dev/null
-  sleep 3
-  check "$signal leaves no row" [ -e "$OUTSIDE/started" -a "$(rows)" -eq 0 ]
+  while [ ! -s "$OUTSIDE/started" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  inner="$(cat "$OUTSIDE/started" 2>/dev/null)"
+  check "$signal arrives while the command runs" [ -n "$inner" -a ! -e "$OUTSIDE/finished" ]
+  kill -"$signal" "$pid" 2>/dev/null
+  RC=$?
+  check "$signal is sent" rc_is 0
+  wait "$pid" 2>/dev/null
+  i=0
+  while [ ! -e "$OUTSIDE/finished" ] && kill -0 "${inner:-none}" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  check "$signal: the command is over" [ $i -lt 100 ]
+  check "$signal leaves no row" [ -s "$OUTSIDE/started" -a "$(rows)" -eq 0 ]
 done
 OUT="$(cd "$WT" && python3 - "$OUTSIDE/int" <<'PY' 2>&1
 import os, signal, subprocess, sys, time
