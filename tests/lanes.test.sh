@@ -654,6 +654,71 @@ run_lanes "$MAIN" "$BIN" "sanitize c1"
 line="$(line_for_path "$FIX/wt-c1")"
 case "$line" in *"task=a b"*) ok "sanitize c1 field" ;; *) bad "sanitize c1: $line" ;; esac
 
+FIX="$TMP/fix-u2028"
+init_repo "$FIX"
+WT_REAL="$FIX/wt-norm"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$WT_REAL" -b feature/u2028
+RP_REAL="$(cd "$WT_REAL" && pwd -P)"
+export LANES_U2028_FROM="$RP_REAL"
+export LANES_U2028_TO="${RP_REAL%/wt-norm}/$(printf 'wt\xe2\x80\xa8suffix')"
+GIT_REAL="$(command -v git)"
+BIN28="$TMP/bin28"
+link_tools "$BIN28" "${BASE_TOOLS[@]}"
+rm -f "$BIN28/git"
+ln -sf "$BIN/orca" "$BIN28/orca"
+cat >"$BIN28/git" <<EOF
+#!/usr/bin/env bash
+real_git='$GIT_REAL'
+if [ "\$1" = worktree ] && [ "\$2" = list ]; then
+  "\$real_git" "\$@" | python3 -c '
+import os, sys
+frm = os.environ["LANES_U2028_FROM"]
+to = os.environ["LANES_U2028_TO"]
+for line in sys.stdin:
+    if line.startswith("worktree ") and frm in line:
+        line = line.replace(frm, to, 1)
+    sys.stdout.write(line)
+'
+else
+  "\$real_git" "\$@"
+fi
+EOF
+chmod +x "$BIN28/git"
+run_lanes "$MAIN" "$BIN28" "path u2028"
+assert_rc0_silent "path u2028 silent"
+line="$(echo "$OUT" | awk '/wt suffix/ && /^- / { print }' | head -1)"
+case "$line" in *"wt suffix"*) ok "path u2028 sanitized" ;; *) bad "path u2028 line: $line" ;; esac
+n="$(echo "$OUT" | awk '/wt suffix/ && /^- / { c++ } END { print c+0 }')"
+[ "$n" -eq 1 ] && ok "path u2028 one line" || bad "path u2028 count=$n"
+
+FIX="$TMP/fix-dup-ag"
+init_repo "$FIX"
+WT_DAG="$FIX/wt-dupag"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$WT_DAG" -b feature/dupag
+RP_DAG="$(cd "$WT_DAG" && pwd -P)"
+export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
+python3 - "$TMP/dupag.json" "$RP_DAG" <<'PY'
+import json, sys
+rp = sys.argv[2]
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({
+    "result": {"worktrees": [
+        {"path": rp, "agents": [{"agentType": "first", "state": "a"}]},
+        {"path": rp, "agents": [{"agentType": "second", "state": "b"}]},
+    ]}
+}))
+PY
+export ORCA_PS_JSON="$(cat "$TMP/dupag.json")"
+run_lanes "$MAIN" "$BIN" "orca dup agents merge"
+assert_rc0_silent "orca dup agents merge silent"
+assert_line_contains "orca dup agents merge" "$WT_DAG" "agent=first:a,second:b"
+unset ORCA_PS_JSON ORCA_STATUS_JSON
+
+FIX="$TMP/fix-main-repo-id"
+init_repo "$FIX"
+printf '%s\n' '{"id":"repo","status":"in_progress","branch":"feature/other","pr":null}' >"$REPO/tasks/tasks.jsonl"
+run_lanes "$MAIN" "$BIN" "main folder id skip"
+assert_line_contains "main folder id skip" "$MAIN" "task=-" "by=-"
+
 echo "read-only"
 
 FIX="$TMP/fix-ro"
