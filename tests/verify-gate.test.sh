@@ -94,6 +94,8 @@ group_words() {
   create --title --help; check "--help as a title is not help" missing
   create --title -h -b --head; check "values of other flags are not flags" missing
   create --title x --body '-R o/r'; check "-R inside a body is not a repo" missing
+  create -aHanako; check "-aHanako is judged as create" missing
+  create -Fhelp.md; check "-Fhelp.md is judged as create" missing
 
   for words in "-R o/r pr create" "--repo o/r pr create" "-Ro/r pr create" "--repo=o/r pr create" \
     "pr create -R o/r" "pr create --repo o/r" "pr create -Ro/r" "pr create --repo=o/r" "pr create -dR o/r"; do

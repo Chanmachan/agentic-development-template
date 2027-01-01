@@ -172,6 +172,16 @@ check "the earlier PASS does not hide it" status_none
 PATH="$TMP/repo $N/bin:$PATH" verify t1 run -- true
 check "a PASS stays PASS but the call fails" result_is 1 0 PASS
 
+echo ".evidence copy failure"
+new_repo
+mkdir "$TMP/repo $N/bin"
+printf '#!/bin/bash\ncase "$*" in *".copy."*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cp)" >"$TMP/repo $N/bin/cp"
+chmod +x "$TMP/repo $N/bin/cp"
+PATH="$TMP/repo $N/bin:$PATH" verify t1 run -- true
+check "copy failure keeps the row as PASS" row_has " status=PASS "
+check "copy failure is rc 1" rc_is 1
+check "copy failure mentions pull" grep -qF pull <<<"$OUT"
+
 echo "status"
 new_repo
 sha="$(head_of "$WT")"
@@ -429,6 +439,17 @@ a bearer <TAB> s3cret z|a bearer <TAB> [masked] z
 {\"a\":\"Bearer \\\"s3cret\\\"\"}|{\"a\":\"Bearer \\\"[masked]\\\"\"}
 a Bearer s3\s3cret z|a Bearer [masked] z
 TXT
+verify t1 run -- bash -c 'printf Bear; sleep 0.5; printf "er s3c"; sleep 0.5; printf "ret123 end\n"'
+check "a slowly streamed token is not left raw in the log" log_lacks s3c
+check "a slowly streamed token is one mask" log_has "Bearer [masked] end"
+
+echo "early pipe close"
+new_repo
+(cd "$WT" && bash scripts/verify.sh t1 run -- bash -c 'echo first; sleep 1; echo PIPELAST') | head -1 >/dev/null
+RC=${PIPESTATUS[0]}
+check "verify finishes when stdout is piped to head" [ "$RC" -eq 0 ]
+check "the piped run is PASS" row_has " status=PASS "
+check "the log keeps the last line when stdout is piped" grep -qx PIPELAST "$EVID/$(last_log)"
 
 echo "interrupted"
 new_repo

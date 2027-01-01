@@ -178,6 +178,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
 │   ├── verify.sh            # Record behavioral verification evidence tied to commits
+│   ├── smoke-verify.sh      # End-to-end check of verify.sh run and the evidence gate (disposable repo)
 │   ├── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
 │   ├── lib/shell-scan.sh    # Reads shell commands for git-guard and protect-shell (ADR 0016)
 │   └── lib/verify-gate.sh   # Evidence lookup for git-guard on gh pr create
@@ -317,9 +318,14 @@ Two things to know when changing `.codex/hooks.json`:
 - Outside a git repository, or when git itself fails to find the repository (for example, because of `safe.directory`), the stop check does nothing and lets the session end. `check.sh staged` and `check.sh all` fail there and show git's error.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
 - The evidence gate warns after the fact: the warning arrives together with the result of `gh pr create`. It lets the command through when it cannot judge, and it does not see `gh` behind an alias or a variable.
+  - **Codex display:** how the warning shows up in Codex has not been measured.
+  - **Not seen:** `bash -c 'gh pr create …'`.
+  - **Blocked needlessly:** it stops when `--head` is used but not needed — a one-line `git push … && gh pr create --head …` (judged before `push`; split into two commands), `GH_REPO=o/r gh pr create --head …` (`-R o/r` would pass), `cd "$VAR" && gh pr create --head …`, a PR body in `$'…\'…'` that contains `--head <word>`, and `gh pr create --dry-run`.
+  - **Silent when it might speak:** when `--base` names a branch that is not on local `origin/<base>`, comparison falls back to the default branch, so a docs-only change can look like no code change and the gate stays quiet.
+- The evidence gate: a one-line `git commit … && gh pr create` is checked against the commit before the new one; it does not see `gh pr new` or `gh pr -R o/r create`; for `cd "$VAR" && gh pr create` it judges from the folder where the command started, not after `cd`.
+  - **`verify.sh status`:** recording the same commit under different ids in parallel picks the latest row by start order, not finish order; exporting `CDPATH` can make the evidence folder look missing.
 - Evidence proves that something ran, not that it was the right thing: a meaningless command passes, and the files can be written by hand. Reviewers judge the content.
 - `scripts/verify.sh run` refuses `git` and `gh` as the command, but not when they are wrapped (`bash -c`, `env`, a script), and the other guards do not see inside it.
-- The evidence gate: a one-line `git commit … && gh pr create` is checked against the commit before the new one; it does not see `gh pr new` or `gh pr -R o/r create`; for `cd "$VAR" && gh pr create` it judges from the folder where the command started, not after `cd`.
 
 See ADR 0009 for what was measured and what remains unverified.
 
