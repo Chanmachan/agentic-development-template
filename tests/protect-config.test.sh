@@ -71,6 +71,25 @@ for HOOK in "${HOOKS[@]}"; do
     [ "$RC" -eq 2 ] && ok "deny guard perimeter $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
 
+  for p in "/repo/.claude/hooks/git-guard.sh" "/repo/scripts/grok-worker.sh" "/repo/scripts/lib/shell-scan.sh" \
+           "/repo/.claude/settings.local.json" "/repo/.codex/config.toml" "/repo/lefthook-local.yml"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 2 ] && ok "deny guard file $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+
+  for p in "/repo/server.pem" "/repo/server.key" "/repo/apns.p8" "/repo/cert.p12" "/repo/cert.pfx" \
+           "/repo/id_rsa" "/repo/id_ed25519" "/repo/id_ecdsa" "/repo/credentials.json" "/repo/Credentials.JSON" \
+           "/repo/.pgpass" "/repo/.netrc" "/repo/.npmrc" "/home/u/.aws/credentials" "/home/u/.ssh/id_work"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 2 ] && ok "deny secret file $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+
+  for p in "/repo/package.json" "/repo/tests/grok-worker.test.sh" "/repo/docs/a.md" "/repo/.npmrc.example" \
+           "/repo/config.toml" "/repo/src/keyboard.ts"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 0 ] && ok "allow ordinary file $p" || bad "$p should allow (rc=$RC out=$OUT)"
+  done
+
   echo "$label (allow cases)"
   # .env.sample / .env.template are DENIED above, not allowed: they narrow the
   # old inline "*.example/*.sample/*.template allow" rule deliberately —
@@ -488,6 +507,71 @@ a/../../b|../b
 a b/../c d|c d
 */x|*/x
 CASES
+
+echo "holds_protected_path"
+while IFS= read -r p; do
+  holds_protected_path "$p" && ok "'$p' holds protected files" || bad "'$p' should count as holding protected files"
+done <<'CASES'
+scripts
+./scripts/
+.
+./
+a/..
+*
+./*
+.git
+/abs/x/.git
+.git/
+/abs/x/.GIT
+.claude
+../.claude
+/abs/x/.claude/hooks
+.claude/hooks/lib/
+.codex
+.codex/hooks
+x/.codex/hooks/lib
+.cursor
+.cursor/hooks
+.cursor/hooks/lib
+scripts/lib
+/abs/x/scripts/lib
+/home/u/.ssh
+/home/u/.aws
+.claude/hooks/*
+.claude/hooks//*.sh
+.claude/hooks/?.sh
+/abs/x/.git/*
+scripts/*
+./scripts/*.sh
+CASES
+while IFS= read -r p; do
+  holds_protected_path "$p" && bad "'$p' should not count as holding protected files" || ok "'$p' holds nothing protected"
+done <<'CASES'
+
+/abs/x/scripts
+dist/scripts
+/tmp/work
+.github
+.gitignore
+node_modules
+dist
+dist/*
+hooks
+src/lib
+my.claude
+.claude/skills
+*.md
+./*.md
+a/../*.md
+/*
+.claude/skills/*.md
+/tmp/work/*
+/abs/x/scripts/*
+CASES
+(cd "$REPO_ROOT" && ! holds_protected_path 'README*') && ok "a glob is taken literally" || bad "a glob should be taken literally"
+for p in scripts . .claude .claude/hooks /home/u/.ssh; do
+  is_protected_path "$p" && bad "is_protected_path should not cover the folder '$p'" || ok "is_protected_path leaves the folder '$p' alone"
+done
 
 # ---------------------------------------------------------------------------
 # Fail-closed on a missing shared lib (ADR 0008 B): copy each hook + its

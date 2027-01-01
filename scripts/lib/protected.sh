@@ -71,9 +71,31 @@ PROTECTED_PATTERNS=(
   "enforce-model.sh"
   "lib/profile.sh"
   "suggest-compact.mjs"
+  "git-guard.sh"
+  "grok-worker.sh"
+  "shell-scan.sh"
   ".codex/hooks.json"
   ".cursor/hooks.json"
   ".claude/settings.json"
+  ".claude/settings.local.json"
+  ".codex/config.toml"
+  "lefthook-local.yml"
+)
+
+PROTECTED_FOLDERS=(
+  ".git"
+  ".claude"
+  ".claude/hooks"
+  ".claude/hooks/lib"
+  ".codex"
+  ".codex/hooks"
+  ".codex/hooks/lib"
+  ".cursor"
+  ".cursor/hooks"
+  ".cursor/hooks/lib"
+  "scripts/lib"
+  ".ssh"
+  ".aws"
 )
 
 # Normalize a path so trivial variants can't dodge the basename and pattern
@@ -163,10 +185,8 @@ is_protected_path() { # $1=path
   base="${fp##*/}"
   base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
 
-  # .env family first (secrets), case-insensitive, .env.example exempt.
-  # Reuse _is_env_secret so the rule has one source of truth; a non-.env
-  # basename falls through unmatched to the generic checks below.
-  _is_env_secret "$base_lc" && return 0
+  # Secrets first, before the template suffixes below can exempt them.
+  is_secret_path "$fp" && return 0
 
   # Generic safe-to-share template suffixes for non-env config.
   case "$base_lc" in
@@ -182,4 +202,24 @@ is_protected_path() { # $1=path
   done
   [ "$nocase" = on ] || shopt -u nocasematch
   return "$rc"
+}
+
+holds_protected_path() {
+  local fp folder
+  fp="$(_normalize_path "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$fp" in
+    */*)
+      case "${fp##*/}" in *[*?]*) fp="${fp%/*}" ;; esac
+      ;;
+  esac
+  case "$fp" in
+    '') return 1 ;;
+    scripts | . | '*') return 0 ;;
+  esac
+  for folder in "${PROTECTED_FOLDERS[@]}"; do
+    case "$fp" in
+      "$folder" | */"$folder") return 0 ;;
+    esac
+  done
+  return 1
 }

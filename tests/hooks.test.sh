@@ -332,12 +332,25 @@ git -C "$GG_MAIN" config user.email hooks@test
 git -C "$GG_MAIN" config user.name hooks
 git -C "$GG_MAIN" commit -q --allow-empty -m init
 
-guard() { # $1=hook path, $2=command string -> $RC (run from a main checkout)
-  OUT="$(cd "$GG_MAIN" && printf '{"tool_input":{"command":%s}}' \
+guard() { # $1=hook path, $2=command string, $3=cwd (default: a main checkout) -> $RC
+  OUT="$(cd "${3:-$GG_MAIN}" && printf '{"tool_input":{"command":%s}}' \
     "$(printf '%s' "$2" | jq -Rs .)" | bash "$REPO_ROOT/$1" 2>&1)"
   RC=$?
 }
 blocked() { [ "$RC" -eq 2 ]; }
+passes() { [ "$RC" -eq 0 ]; }
+
+gg_cases() { # $1=blocked|passes $2=cwd $3=expected reason; one command per line on stdin
+  local line
+  while IFS= read -r line; do
+    line="${line//@WT@/$GG_WT}"
+    line="${line//@MAIN@/$GG_MAIN}"
+    line="${line//@TMP@/$TMP}"
+    guard "$HOOK" "$line" "$2"
+    { "$1" && [[ "$OUT" == *"$3"* ]]; } && ok "$1 in ${2##*/}: $line" \
+      || bad "$1 in ${2##*/}: $line (rc=$RC out=$OUT)"
+  done
+}
 
 for HOOK in .claude/hooks/git-guard.sh .codex/hooks/git-guard.sh; do
   echo "$HOOK"
@@ -441,6 +454,260 @@ for HOOK in .claude/hooks/git-guard.sh .codex/hooks/git-guard.sh; do
   pr_allowed "gh issue create" "gh issue create --body 'Generated with Claude Code'"
   pr_allowed "gh pr view" "gh pr view 1 'Generated with Claude Code'"
   pr_allowed "unreadable body file" "gh pr create --title t --body-file $GG_DOC/missing.md"
+
+  echo "$HOOK rules"
+  gg_cases blocked "$GG_MAIN" 'on main is forbidden' <<'CASES'
+(git commit -m x)
+/usr/bin/git commit -m x
+env git commit -m x
+command git commit -m x
+git -C . commit -m x
+git -C "@WT@" -C "@MAIN@" commit -m x
+git -c user.name=a commit -m x
+git --no-pager commit -m x
+git -P commit -m x
+git --git-dir .git commit -m x
+git --work-tree=. commit -m x
+git --work-tree . --namespace n commit -m x
+git --config-env user.name=HOME commit -m x
+git --exec-path=/x --no-optional-locks commit -m x
+git -C "@WT@" status; git commit -m x
+git -C "@WT@/no such dir" commit -m x
+if true; then git commit -m x; fi
+echo done && git commit -F - <<< x
+(cd "@WT@" && git status); git commit -m x
+(cd "@WT@"); git commit -m x
+(cd "@WT@"; (cd . && ls); ls "a)"); git commit -m x
+(cd "@WT@" && ls); (cd . && git commit -m x)
+out="$(cd . && git commit -m x 2>&1)"
+out="$(cd "@WT@" && git status)"; git commit -m x
+CASES
+  gg_cases passes "$GG_MAIN" '' <<'CASES'
+git -C @WT@ commit -m x
+git -C "@WT@" commit -m x
+git -C '@TMP@' -C gg-worktree commit -m x
+git --no-pager -C @WT@ -c a.b=c commit -m x
+(cd "@WT@" && git commit -m x)
+cd "@WT@" >/dev/null && git commit -m x
+(cd "@WT@" && (ls; echo "a)") && n=$(ls) && git commit -m "x (y")
+cd "@WT@" && (ls) && git commit -m x
+out="$(cd "@WT@" && git commit -m x 2>&1)"
+ALLOW_MAIN_COMMIT=1 git -C . commit -m x
+cd @MAIN@ && ALLOW_MAIN_COMMIT=1 git commit -m x
+git --no-pager log
+git log --grep commit
+echo 'a && git commit -m x'
+echo "a; git push -f origin main"
+grep -n "git commit" notes.md
+CASES
+
+  gg_cases blocked "$GG_WT" "'git commit --no-verify'/'-n' is forbidden" <<'CASES'
+git commit --no-verify -m x
+git commit --no-veri -m x
+git commit --no-verif -m x
+git commit -m x --no-verify
+git commit -m "fix: a" -n
+git commit -m -n -n
+git commit -nm x
+git commit -anm x
+git commit -an
+git commit --message x -n
+git commit -S -n -m x
+git -C . commit -n -m x
+git --no-pager commit --no-verify -m x
+(git commit -m x --no-verify)
+/usr/bin/git commit "--no-verify" -m x
+git commit -F - --no-verify <<< x
+git commit -m "$(printf "a b")" --no-verify
+git commit -m x -n>/dev/null
+ALLOW_MAIN_COMMIT=1 git commit --no-verify -m x
+CASES
+  gg_cases passes "$GG_WT" '' <<'CASES'
+git commit -m x
+git commit -mn
+git commit -am n
+git commit -amn
+git commit -m -n
+git commit -m "-n"
+git commit --message --no-verify
+git commit -F -n
+git commit -Cn
+git commit -c -n
+git commit -tn
+git commit -un -m x
+git commit -Sn -m x
+git commit --no-verbose -m x
+git commit --no-verb -m x
+git commit -m x -- -n
+git commit -m "fix; git push -f origin main"
+git commit -m "describe --no-verify and -n"
+git commit -m "$(printf "%s" "a -n b")"
+git commit -m "use LEFTHOOK=0 git commit"
+git log -n 3
+git push --no-verify origin feature/probe
+git push -n origin feature/probe
+CASES
+
+  gg_cases blocked "$GG_WT" 'switching the git hooks off' <<'CASES'
+LEFTHOOK=0 git commit -m x
+LEFTHOOK=false git commit -m x
+LEFTHOOK="0" git commit -m x
+A=1 LEFTHOOK=0 git commit -m x
+env LEFTHOOK=0 git commit -m x
+(LEFTHOOK=0 git commit -m x)
+LEFTHOOK=0 git push origin feature/probe
+export LEFTHOOK=0 && git commit -m x
+export LEFTHOOK=false; cd . && git push
+ALLOW_MAIN_COMMIT=1 LEFTHOOK=0 git commit -m x
+git -c core.hooksPath=/dev/null commit -m x
+git -c CORE.HOOKSPATH= commit -m x
+git -c "core.hookspath=/dev/null" push
+git -c a.b=c -c core.hooksPath=x -C . commit -m x
+CASES
+  gg_cases blocked "$GG_WT" "writing core.hooksPath" <<'CASES'
+git config core.hooksPath /dev/null
+git config core.hookspath ""
+git config --global core.hooksPath /tmp/h
+git config --local --add core.hooksPath /tmp/h
+git config --type path core.hooksPath /tmp/h
+git config set core.hooksPath /tmp/h
+git config set --global core.hooksPath /tmp/h
+git -C . config core.hooksPath x
+CASES
+  gg_cases passes "$GG_WT" '' <<'CASES'
+LEFTHOOK=1 git commit -m x
+LEFTHOOK=0 git status
+LEFTHOOK=0 pnpm install; git commit -m x
+export LEFTHOOK=0; export LEFTHOOK=1; git commit -m x
+git config core.hooksPath
+git config core.hooksPath 2>/dev/null
+git config --get core.hooksPath
+git config --global --get core.hooksPath
+git config get core.hooksPath
+git config --unset core.hooksPath
+git config unset --global core.hooksPath
+git config user.name core.hooksPath
+git config -l
+CASES
+
+  gg_cases blocked "$GG_WT" "force-push targeting 'main'" <<'CASES'
+git push -f origin main
+git push origin main -f
+git push --force origin main
+git push --force-with-lease origin main
+git push --force-with-lease=main:abc origin HEAD:main
+git push --force-if-includes origin main
+git push -uf origin main
+git push -fu origin main
+git push origin +main
+git push origin +HEAD:main
+git push origin +refs/heads/main
+git push origin "+HEAD:refs/heads/main"
+git push origin feature/probe +main
+git push -o ci.skip -f origin main
+git -C . push -f origin main
+(git push -f origin main)
+git push -f origin main>/dev/null
+git -C @MAIN@ push -f origin feature/probe
+CASES
+  gg_cases blocked "$GG_MAIN" "force-push targeting 'main'" <<'CASES'
+git push -f
+git push --force origin feature/probe
+git push -uf origin feature/probe
+CASES
+  gg_cases blocked "$GG_WT" "deleting 'main'" <<'CASES'
+git push origin --delete main
+git push --delete origin main
+git push -d origin main
+git push origin -d feature/probe main
+git push origin :main
+git push origin :refs/heads/main
+CASES
+  gg_cases blocked "$GG_WT" "git push --mirror" <<'CASES'
+git push --mirror
+git push --mirror origin
+CASES
+  gg_cases passes "$GG_WT" '' <<'CASES'
+git push
+git push -f
+git push -f origin feature/probe
+git push -f origin feature/main-page
+git push --force-with-lease origin domain
+git push origin +feature/main-page
+git push -f origin main:feature/probe
+git push origin --delete feature/main-page
+git push -o -f origin main
+gh pr merge 1 --squash --delete-branch
+CASES
+  gg_cases passes "$GG_MAIN" '' <<'CASES'
+git push origin main
+git push origin HEAD:main
+git push -u origin main
+git push --no-verify origin main
+git push -n origin main
+git push origin --delete feature/probe
+git -C @WT@ push -f origin feature/probe
+CASES
+
+  guard "$HOOK" "cat > n.md <<'EOF'
+Never run git commit --no-verify.
+git commit --no-verify
+EOF"
+  passes && ok "flag inside a here-document written to a file -> allowed" \
+    || bad "false positive on a here-document, rc=$RC out=$OUT"
+
+  guard "$HOOK" "bash <<EOF
+git commit --no-verify -m x
+EOF" "$GG_WT"
+  blocked && ok "here-document fed to bash -> blocked" || bad "must block, rc=$RC out=$OUT"
+
+  guard "$HOOK" "git commit -F - <<'EOF'
+it's a note; git push -f origin main -n
+EOF" "$GG_WT"
+  passes && ok "message in a here-document -> allowed" \
+    || bad "false positive on a message, rc=$RC out=$OUT"
+
+  guard_raw() { # $1=stdin $2=hook path -> $RC, $OUT
+    OUT="$(cd "$GG_WT" && printf '%s' "$1" | bash "$2" 2>&1)"
+    RC=$?
+  }
+  for input in 'not json' '' '{"tool_input":'; do
+    guard_raw "$input" "$REPO_ROOT/$HOOK"
+    { blocked && grep -q 'JSON' <<< "$OUT"; } && ok "unreadable input [$input] -> blocked" \
+      || bad "unreadable input [$input] must block, rc=$RC out=$OUT"
+  done
+  for input in '{}' '{"tool_input":{}}' '{"tool_input":{"command":""}}'; do
+    guard_raw "$input" "$REPO_ROOT/$HOOK"
+    passes && ok "no command [$input] -> allowed" || bad "[$input] must exit 0, rc=$RC out=$OUT"
+  done
+
+  GG_STATUS='{"tool_input":{"command":"git status"}}'
+  GG_COPY="$TMP/gg-copy"
+  rm -rf "$GG_COPY"
+  mkdir -p "$GG_COPY/hooks/x" "$GG_COPY/scripts/lib"
+  cp "$REPO_ROOT/$HOOK" "$GG_COPY/hooks/x/git-guard.sh"
+  cp -R "$REPO_ROOT/$(dirname "$HOOK")/lib" "$GG_COPY/hooks/x/lib"
+  gg_copy_blocks() { # $1=label $2=expected reason
+    guard_raw "$GG_STATUS" "$GG_COPY/hooks/x/git-guard.sh"
+    { blocked && grep -q "$2" <<< "$OUT"; } && ok "$1 -> blocked" || bad "$1 must block, rc=$RC out=$OUT"
+  }
+  gg_copy_blocks "shared libs are missing" 'failed to load'
+  cp "$REPO_ROOT/scripts/lib/protected.sh" "$GG_COPY/scripts/lib/"
+  gg_copy_blocks "shell-scan lib is missing" 'failed to load'
+  : >"$GG_COPY/scripts/lib/shell-scan.sh"
+  gg_copy_blocks "shell-scan lib is empty" 'failed to load'
+  cp "$REPO_ROOT/scripts/lib/shell-scan.sh" "$GG_COPY/scripts/lib/"
+  guard_raw "$GG_STATUS" "$GG_COPY/hooks/x/git-guard.sh"
+  passes && ok "the copy with both libs -> allowed" || bad "the copy must work, rc=$RC out=$OUT"
+  printf 'shell_segments() { return 1; }\n' >>"$GG_COPY/scripts/lib/shell-scan.sh"
+  gg_copy_blocks "splitting fails" 'split the command'
+
+  mkdir -p "$TMP/gg-bin"
+  for tool in bash cat dirname git awk grep sed tr; do ln -sf "$(command -v "$tool")" "$TMP/gg-bin/$tool"; done
+  OUT="$(cd "$GG_WT" && printf '%s' "$GG_STATUS" | env PATH="$TMP/gg-bin" bash "$REPO_ROOT/$HOOK" 2>&1)"
+  RC=$?
+  { blocked && [[ "$OUT" == *"jq is required"* ]]; } && ok "jq is missing -> blocked" \
+    || bad "missing jq must block, rc=$RC out=$OUT"
 
   unset HOOK_PROFILE
 done
