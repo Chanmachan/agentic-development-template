@@ -141,10 +141,11 @@ write_inspect() {
       hooks: [
         hook("stop"; null; "notify.sh"; "user"; "/home/someone/.claude"),
         hook("pre_tool_use"; "Write|Edit|MultiEdit|NotebookEdit|Delete"; "protect-config.sh"; "project"; $wt + "/.claude"),
-        hook("pre_tool_use"; "*"; "suggest-compact.mjs"; "project"; $wt + "/.claude"),
+        hook("pre_tool_use"; "*"; "context-checkpoint.mjs"; "project"; $wt + "/.claude"),
         hook("pre_tool_use"; "Bash"; "git-guard.sh"; "project"; $wt + "/.claude"),
         hook("pre_tool_use"; "Bash"; "protect-shell.sh"; "project"; $wt + "/.claude"),
-        hook("stop"; null; "stop-check.sh"; "project"; $wt + "/.claude")
+        hook("stop"; null; "stop-check.sh"; "project"; $wt + "/.claude"),
+        hook("stop"; null; "context-checkpoint.mjs"; "project"; $wt + "/.claude")
       ]
     }' >"$CFG/inspect.json"
 }

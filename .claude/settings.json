@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs\""
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs\""
           }
         ]
       },
@@ -99,6 +99,15 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh\""
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs\"",
+            "timeout": 10
           }
         ]
       }

@@ -88,4 +88,4 @@ allowed-tools: Bash, Read, Edit, Write
 ## 関連
 - `/review-cycle` — 着地の前にレビューを clean まで収束させる
 - `/verify-guide` — 着地の前に手元動作確認の runbook を出す
-- `/handoff` — 着地後、次タスクへの引き継ぎプロンプトを生成 → `/clear`
+- `/handoff` — 着地後、再開メモを書いて区切る → `/clear`

@@ -71,8 +71,10 @@ for HOOK in "${HOOKS[@]}"; do
     [ "$RC" -eq 2 ] && ok "deny guard perimeter $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
 
-  for p in "/repo/.claude/hooks/git-guard.sh" "/repo/scripts/grok-worker.sh" "/repo/scripts/lib/shell-scan.sh" \
-           "/repo/.claude/settings.local.json" "/repo/.codex/config.toml" "/repo/lefthook-local.yml"; do
+  for p in "/repo/.claude/hooks/git-guard.sh" "/repo/.claude/hooks/context-checkpoint.mjs" \
+           "/repo/.codex/hooks/context-checkpoint.mjs" "/repo/scripts/grok-worker.sh" \
+           "/repo/scripts/lib/shell-scan.sh" "/repo/.claude/settings.local.json" \
+           "/repo/.codex/config.toml" "/repo/lefthook-local.yml"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny guard file $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done

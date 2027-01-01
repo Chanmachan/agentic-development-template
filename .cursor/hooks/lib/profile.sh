@@ -3,7 +3,7 @@
 #
 # Each harness (.claude, .codex, .cursor) carries its own copy rather than
 # sharing one lib, so a reader can reason about each in isolation. Membership
-# DIFFERS by harness: .claude/.codex standard additionally has suggest-compact
+# DIFFERS by harness: .claude/.codex standard additionally has context-checkpoint
 # and git-guard, which have no Cursor port yet (see tasks/backlog.md).
 #
 # Usage (source-only — do not execute directly):

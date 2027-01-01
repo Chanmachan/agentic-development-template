@@ -12,8 +12,29 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 - **PM** — ユーザがセッション単位で指名する 1 本。レーンへの割り振り、共有資源の台帳、ユーザへの取り次ぎ (承認・手作業) を持つ。依存が解けたレーンの起動は、人間に聞かずに進める。
 - **レーン** — PM から 1 タスクを受け持つセッション。orchestrator の分身で、実装はしない (`model-roles.md`「レーンの実装規律」)。
 - **worker** — brief 単位で実装する。
-- 区切り (スライス) ごとに clear する: レーンが報告 → PM が処理 → ユーザが clear。brief と引き継ぎは clear 後でも読めるよう、それだけで分かる形に書く。
+- 区切り (スライス) ごとに clear する: レーンが報告 → PM が処理 → PM がレーンを、人間が PM を clear。手順は「`/clear` の前と後」。brief と引き継ぎは clear 後でも読めるよう、それだけで分かる形に書く。
 - PM の集中モード (1 件だけユーザとやりとりし、他は預かる) は `/focus`。
+
+## レーンを起動する
+
+- 1 タスク = 1 worktree = 1 セッション。セッションの名前はタスクの `id`。
+- 起動:
+
+```bash
+# Orca があるとき
+orca worktree create --name <id> --base-branch main --branch <枝>
+orca terminal create --worktree path:<worktree> --title <id> --command "claude --name <id>"
+
+# Orca が無いとき
+git worktree add <パス> -b <枝> main
+cd <パス> && claude --name <id>
+```
+
+- 権限のモードはここでは決めない。プロジェクトで決める。
+- 最初の 1 通に書く物: PM の名前 (返事の宛先) / タスクの `id` と、読むファイル (記録、無ければ todo) / 実装を始めてよいか、承認待ちか / 同時に動いているレーンと、触ってはいけないファイル・資源。
+- レーンが最初にすること: `bash scripts/sync-local-docs.sh` で `tasks/` をつなぐ → 記録の再開メモから続ける。無ければ計画を書き、着手前のレビューを回して PM に出す。
+- 止まる所: 計画 / 保護ファイルの反映 / push と PR / merge / 高コストなレビュー。PM を通して人間の承認を取る (下の「報告と承認依頼」)。
+- 一覧は `bash scripts/lanes.sh` (worktree ごとのタスク・状態・枝・PR。Orca があればエージェントの状態も)。共有資源の台帳 `lanes.json` とは別物。
 
 ## 完遂の判定
 
@@ -51,7 +72,21 @@ description: PM / レーンとして worker brief を書く・worker の diff �
 
 ## `/clear` の前と後
 
-- **前**: 記録 (`tasks/<id>-notes.md`。無ければ todo) の先頭の「再開メモ」に、最後の commit・次の一手・待っている物を書く。ユーザの答えの原文と時刻は「承認」の節に書く。worker や subagent が動いていない状態で区切る。
+- **レーンの前** (区切る所は、承認待ち・PR・`context-checkpoint` の知らせ):
+  1. hook に止められた続きで git に入るファイルを触ったか、`stop-check` が赤だったなら、**commit の前に** `bash scripts/check.sh worktree` を通す。赤のままなら「区切り OK」を送らず、赤と報告する
+  2. commit する
+  3. 再開メモを書く (`/handoff` の手順 1〜5)。ユーザの答えの原文と時刻は「承認」の節に書く
+  4. worker・subagent・背景の作業が無いことを見て、PM に「区切り OK」と記録のパスを送り、番を終える。残っていれば「作業中」と送り、終わってからやり直す
+- **PM がレーンに打つ**: 打つのは `/clear` の 1 語だけ。ほかの文は端末に打たず、メッセージで送る。次が全部そろったときだけ:
+  1. 「区切り OK」が届き、その後に別の番が始まっていない
+  2. 再開メモが、その区切りで更新されている (ファイルの時刻と中身)
+  3. 打つ先の端末が、そのレーンの worktree の物 (`orca terminal list --worktree path:<worktree> --json` から引く)。2 つ以上あれば、起動時の `--title <id>` と画面で、その Claude の端末 1 つに絞る。絞れなければ打たない
+  4. 番が終わっていて (`orca terminal wait --terminal <端末> --for tui-idle --timeout-ms 60000`)、入力欄が空で、権限の確認が出ていない
+  5. 背景の作業が無い (レーンの申告と、画面)
+- 打つ直前に `orca terminal read --terminal <端末> --screen --json` で 4 と 5 を見直し、`orca terminal send --terminal <端末> --text "/clear" --enter`。この 2 つの間に別の操作を挟まない。打った後にもう一度画面を読み、`/clear` が効いていなければ、続けて打たず人間に渡す
+- 権限の確認 (`agent_prompt_blocked`) が出ていたら何も打たず、人間に渡す。1 つでもそろわなければ打たない
+- **再開**: ListAgents でレーンの名前が残っているかを見て、「`tasks/<id>-notes.md` の再開メモから続けて」と、承認の原文・待っていた返事を 1 通で送る。名前が消えていたら `orca orchestration send` で端末宛に送る。「作業中」のまま進まなければ PM から促す
+- PM 自身の `/clear` は人間が打つ。Orca が無いときは、レーンの `/clear` も人間が打つ
 - **後**: `bash scripts/sync-tasks.sh inflight` でタスクを特定し、記録 (無ければ todo) を `grep -n '^#'` で節の場所を見てから、再開メモと承認の節、次の一手に要る節だけを読む。承認済みの計画は立て直さず、計画のレビュー (CLAUDE.md の Workflow phase 2) もやり直さない。実装の diff のレビューは省かない。
 - PM セッションは先に `bash scripts/pm-boot.sh` を 1 回動かし、集中モード・台帳・未完のタスク・open PR・生きているセッションの使用量をまとめて見る。
 - 再開メモは書いた時点の写し。`git status`・`git worktree list`・PR の状態と食い違えば実物を正とし、メモを直す。

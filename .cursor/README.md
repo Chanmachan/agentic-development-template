@@ -70,7 +70,7 @@ Cursor の hook は6イベント(`beforeShellExecution` / `beforeMCPExecution` /
 - **stop-check の検査の中身は `scripts/check.sh`** で、`.claude`/`.codex`・lefthook・CI と共有する(ADR 0015)。
   このフックが持つのは結果の返し方とループ防止だけ。`loop_count` で無限ループを防止
   (既定上限 2、`CURSOR_STOP_LOOP_LIMIT` で調整可。Cursor 側の `loop_limit` は既定5)。
-- `strict` は ADR 0003 では `suggest-compact` 等も含むが Cursor へ未移植なので、本ハーネスでは
+- `strict` は ADR 0003・0018 では `context-checkpoint` 等も含むが Cursor へ未移植なので、本ハーネスでは
   `strict` ≒ `standard`(5フック)。`minimal` は post-lint のみ。
 
 ---
