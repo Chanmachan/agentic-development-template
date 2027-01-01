@@ -40,6 +40,7 @@ $ARGUMENTS は任意:
      - レビュー対象の特定情報 (PR 番号 or branch + base)
      - PR 説明 (あれば)
      - 「あなたは <angle> 観点のみを見ること。他観点には踏み込まないこと」の念押し
+     - `review-tests` には証拠の正確なパス: `.evidence/<id>/index.md`・そこに載る log・`.evidence/<id>/plan.md`。対象の worktree に無ければ、先に `bash scripts/verify.sh <id> pull` を動かす。証拠が無ければ「証拠なし」と渡す
    - reviewer 出力は描画コストが高いので **report で総合表示する前に個別ログを長く貼らない**
 4. **集約**
    - 各 reviewer の出力から Blocking / Suggestion / Nit / Strengths を抽出

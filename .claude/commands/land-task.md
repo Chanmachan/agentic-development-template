@@ -31,6 +31,7 @@ allowed-tools: Bash, Read, Edit, Write
      - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。
      - `gh pr checks <pr>` で **CI が全 green** であること。
      - `git fetch origin` の後、`git merge-base --is-ancestor origin/main <full sha>` が **rc 0** であること。0 以外(枝が最新の main を含まない、または commit が手元に無い)は **merge も枝の更新もせず**停止して報告する。
+   - `OPEN` のとき、`bash scripts/verify.sh status <full sha>` で証拠を確かめる。rc 0 なら出たパスを報告に書く。rc 0 以外なら、merge の前に「この commit の証拠が無い (または判定できない)」とユーザに知らせて、進めるかを聞く。docs だけの PR (`gh pr checks` で `Checks` が skip) では要らない
 
 3. **squash merge**（main の履歴慣習に合わせる）
    - 手順 2 で `state` が `MERGED` だった場合は merge 行を飛ばす。それ以外は `gh pr merge <pr> --squash --match-head-commit <full sha>` を実行する。
@@ -41,7 +42,7 @@ allowed-tools: Bash, Read, Edit, Write
 4. **記録を done/ へ写す**（self-contained に）
    - 記録のパスは、台帳の `todo` の末尾 `-todo.md` を `-notes.md` に替えた物(親の todo を共有する子スライスでは、親の記録になる)。ファイルが無ければ、記録の無いタスクとして todo だけを扱う。
    - `tasks/done/<task-id>.md` が既に在れば上書きせず開き、足りない分だけ足す。
-   - 無ければ、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果 / 承認の原文。記録の「着地で残す物」が空ならここで埋める)と、計画 (todo) と記録の**全文**を書く。節を選んで落とさない。
+   - 無ければ、**完了サマリ**(MERGED 日付 / PR / merge commit / 概要 / 主要コミット / 検証結果 / 証拠のパス (`tasks/evidence/<task-id>/`) / 承認の原文。記録の「着地で残す物」が空ならここで埋める)と、計画 (todo) と記録の**全文**を書く。節を選んで落とさない。
    - 指示書は写さない。指示書にしか無い決めごとがあれば、完了サマリに書く。
    - todo を別の task と共有しているとき(子スライスが親の todo を指す場合)は、完了サマリと、計画と記録の中の**該当スライスの節だけ**を写す。ただし同じ `todo` を指す未完の行がほかに無ければ(この task が最後)、どの `tasks/done/` にもまだ無い節も全部写す。
    - done を開き直し、計画と記録の見出し(`grep -n '^#'`)を 1 つずつ突き合わせて、写すはずの節が全部在ることを確かめる。確かめるまで手順 5 に進まない。
@@ -51,7 +52,7 @@ allowed-tools: Bash, Read, Edit, Write
    - `updated` は今日の日付(`YYYY-MM-DD`)。
    - 台帳の中に、同じ `todo` を指す `status` が done でない別の行があれば、その todo と記録(手順 4 のパス)を残す。無ければ消す対象にする。
    - この task の指示書は、`tasks/` の直下で名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする(別の id の todo を巻き込まない)。
-   - 消す前に、対象のファイル名を `grep -rnF '<ファイル名>' tasks/ --exclude-dir=done` で探す。台帳の自分の行と、消す対象どうしの参照は無視する。`tasks/backlog.md` と `tasks/reference/` からの参照は `tasks/done/<task-id>.md` に書き換える。
+   - 消す前に、対象のファイル名を `grep -rnF '<ファイル名>' tasks/ --exclude-dir=done --exclude-dir=evidence` で探す。台帳の自分の行と、消す対象どうしの参照は無視する。`tasks/backlog.md` と `tasks/reference/` からの参照は `tasks/done/<task-id>.md` に書き換える。
    - 未完のタスクのファイルや行から参照されている物は、消さずに残し、パスを台帳の `note` に足して報告する。
    - `tasks/` は git 管理外で、消すと戻せない。迷ったら残して報告する。
    - 最後に `bash scripts/sync-tasks.sh upsert <task-id> todo=null`。先に `todo=null` にすると途中で止まったとき消す対象が分からなくなる。

@@ -28,7 +28,8 @@ PROCEDURE_STRINGS=(
   '確かめるまで手順 5 に進まない'
   'その todo と記録(手順 4 のパス)を残す'
   '名前が `^<task-id>-brief-[0-9]+\.md$` に一致する物だけを消す対象にする'
-  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done` で探す'
+  '消す前に、対象のファイル名を `grep -rnF '\''<ファイル名>'\'' tasks/ --exclude-dir=done --exclude-dir=evidence` で探す'
+  'bash scripts/verify.sh status <full sha>'
   '未完のタスクのファイルや行から参照されている物は、消さずに残し'
   '迷ったら残して報告する'
 )

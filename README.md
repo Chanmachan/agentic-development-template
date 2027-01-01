@@ -121,7 +121,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── agents/            # Subagents (planner, code-reviewer, investigator, enumerator)
 │   │   └── reviewers/     # Per-perspective review subagents (correctness, security, tests, performance, readability, docs-adr)
 │   ├── skills/            # On-demand skills (spec-interview, plan-mode, tdd, mutation-testing, code-review,
-│   │                      # repo-audit, orchestration, context-dev/review/research/debug)
+│   │                      # repo-audit, orchestration, verify, context-dev/review/research/debug)
 │   ├── commands/          # Slash commands (/fix-review, /review-cycle, /tacit-review, /multi-review,
 │   │                      # /handoff, /land-task, /verify-guide, /weekly-progress, /focus)
 │   └── hooks/
@@ -142,7 +142,7 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   └── hooks/             # Codex hook scripts mirroring .claude/hooks (parity enforced by tests/harness-parity.test.sh)
 │
 ├── .agents/
-│   └── skills/            # Codex skills (spec-interview, plan-mode, tdd, code-review, fix-review, handoff, land-task, multi-review, review-cycle, verify-guide)
+│   └── skills/            # Codex skills (spec-interview, plan-mode, tdd, code-review, fix-review, handoff, land-task, multi-review, review-cycle, verify, verify-guide)
 │
 ├── .cursor/               # Cursor IDE implementer harness; Grok Build also reads rules/ (see ADR 0006)
 │   ├── hooks.json         # Cursor hook settings
@@ -177,8 +177,10 @@ Codex runs commands from this repo's `.codex/hooks.json` and its MCP settings on
 │   ├── pm-boot.sh           # One-shot status for a PM session: focus, lanes, in-flight tasks, open PRs, live sessions
 │   ├── sync-tasks.sh        # Read/upsert the tasks.jsonl registry (locked, atomic)
 │   ├── sync-local-docs.sh   # Worktree setup: symlink tasks/ + copy gitignored docs
+│   ├── verify.sh            # Record behavioral verification evidence tied to commits
 │   ├── lib/protected.sh     # Shared protected-path classification, used by all 3 harnesses (ADR 0008)
-│   └── lib/shell-scan.sh    # Reads shell commands for git-guard and protect-shell (ADR 0016)
+│   ├── lib/shell-scan.sh    # Reads shell commands for git-guard and protect-shell (ADR 0016)
+│   └── lib/verify-gate.sh   # Evidence lookup for git-guard on gh pr create
 │
 ├── src/                   # Your application code — add this once you start building
 └── tests/                 # Test code, incl. protect-config.test.sh and harness-parity.test.sh (drift gate, ADR 0008)
@@ -196,7 +198,7 @@ These run automatically when the configured agent writes code:
 | Before config file edit (PreToolUse) | Blocks changes to configs, secrets, lockfiles, and version pins via the shared `scripts/lib/protected.sh` classification (ADR 0008). `*.example` / `*.sample` / `*.template` are allowlisted |
 | On completion (Stop) | Runs `scripts/check.sh worktree` on the uncommitted changes. If it fails, the agent is sent back to fix it once per response (Cursor: twice by default); after that the session can end even if the check still fails. Project files run the language's checks (see "Configure hooks for your language"); harness files run shellcheck and the tests that name them; docs-only changes run nothing. It fails after 540 seconds in total. If the language cannot be detected, it blocks and explains what to do |
 | Before any tool use (PreToolUse, standard and strict) | `suggest-compact` nudges `/clear` when context grows large, once per band (from the first threshold, and from the second) per session. It reads the **real token usage** recorded in the transcript (`message.usage`, sidechains excluded), not the transcript's byte size |
-| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1` |
+| Before a Bash tool call (PreToolUse) | `git-guard` blocks commits on `main`, skipping the git hooks (`--no-verify` and its short forms, `LEFTHOOK=0`, `core.hooksPath`), and force-pushing, deleting, or mirroring over `main`, and blocks `gh pr` bodies/comments carrying an agent tool signature or session URL. It resolves the `cd` chain and `git -C` to judge the branch the command will actually run on, so a sibling worktree on a feature branch is allowed. Escape hatch: `ALLOW_MAIN_COMMIT=1`. On `gh pr create` it also looks for evidence recorded by `scripts/verify.sh` for the PR's commit: missing evidence only produces a warning, while a `--head` branch that is missing or differs between local and GitHub is blocked |
 | Before a Bash tool call (PreToolUse) | `protect-shell` blocks any command that names a secret file (`cat .env`, `bash -c 'cat .env'`), even one that only mentions the name; commit messages and `gh` titles and bodies are exempt. For a command that writes to a protected file, Claude Code asks you first, and Codex and Grok block. Cursor's own hook covers secret files only. Allow it only to apply a change you have already approved. See ADR 0016 |
 | On session start or fork (SessionStart — all profiles) | Runs `sync-local-docs.sh` (Claude Code: through `worktree-setup.sh`; Codex: directly) so a fresh worktree's `tasks/` symlink is set up without a manual step — see "Worktree setup" and ADR 0009 |
 | Before a shell command on Codex (PreToolUse) | `protect-config` blocks `apply_patch` (and `codex --codex-run-as-apply-patch`) run through the shell; the dedicated `apply_patch` tool goes through once its target paths pass the check. This guards against misuse and is not a boundary — see "Known limits" below |
@@ -314,6 +316,9 @@ Two things to know when changing `.codex/hooks.json`:
 - When `check.sh worktree` stops a check at the time limit, it kills that check's process group. A child that moved itself into another process group can keep running.
 - Outside a git repository, or when git itself fails to find the repository (for example, because of `safe.directory`), the stop check does nothing and lets the session end. `check.sh staged` and `check.sh all` fail there and show git's error.
 - Inside a submodule, `stop-check` checks the submodule, not the parent repo.
+- The evidence gate warns after the fact: the warning arrives together with the result of `gh pr create`. It lets the command through when it cannot judge, and it does not see `gh` behind an alias or a variable.
+- Evidence proves that something ran, not that it was the right thing: a meaningless command passes, and the files can be written by hand. Reviewers judge the content.
+- `scripts/verify.sh run` refuses `git` and `gh` as the command, but not when they are wrapped (`bash -c`, `env`, a script), and the other guards do not see inside it.
 
 See ADR 0009 for what was measured and what remains unverified.
 

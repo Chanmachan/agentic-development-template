@@ -15,6 +15,7 @@
 - Track every task per `.claude/rules/tasks.md`: each task has its own plan (`tasks/{id}-todo.md`), notes (`tasks/{id}-notes.md`) and worker briefs (`tasks/{id}-brief-{n}.md`), and `tasks/tasks.jsonl` is the status registry. There is no privileged single todo.md. Out-of-scope gaps: see backlog conventions in `.claude/rules/tasks.md`.
 
 ## Quality gates
+- Before opening a PR, run the changed behavior for real and record it with `bash scripts/verify.sh <id> run -- <command>` (see the `verify` skill). Passing checks alone is not completion.
 - Run lint, typecheck, and tests before finishing.
 - Never modify lint/type/test config to make errors disappear.
 - Never use `git commit --no-verify`.
