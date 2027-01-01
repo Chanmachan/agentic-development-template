@@ -20,6 +20,9 @@
 #
 # Also blocks `gh pr …` bodies that carry a PR_BODY_FORBIDDEN pattern
 # (see .claude/rules/git.md); scans the raw command string and body-file paths.
+# Once everything passes, `gh pr create` goes through scripts/lib/verify-gate.sh
+# (ADR 0017): it blocks a broken `--head` branch; otherwise, even if the gate
+# itself fails, it only adds a message (exit 0 + JSON).
 #
 # Input it cannot judge (missing jq or shared lib, unparseable JSON, a failed
 # scan) blocks with exit 2; an empty command passes. Outside a git repo the
@@ -88,6 +91,15 @@ read_segment_words() {
   done <<< "$out"
 }
 
+GATE_DIRS=()
+GATE_SIZES=()
+GATE_WORDS=()
+remember_pr_create() {
+  GATE_DIRS+=("$branch_dir")
+  GATE_SIZES+=("$((${#WORDS[@]} - 1))")
+  GATE_WORDS+=("${WORDS[@]:1}")
+}
+
 words_trigger_gh_pr_body_check() {
   local i=1
   while :; do
@@ -98,6 +110,7 @@ words_trigger_gh_pr_body_check() {
     esac
   done
   [ "${WORDS[i]:-}" = "pr" ] || return 1
+  if [ "${WORDS[i+1]:-}" = "create" ]; then remember_pr_create; fi
   case "${WORDS[i+1]:-}" in
     create|edit|comment|review|merge) return 0 ;;
   esac
@@ -203,6 +216,35 @@ check_gh_pr_body_signatures() {
       exit 2
     fi
   done < <(printf '%s' "$joined_command" | grep -oE '\$\(cat[[:space:]]+[^)]+\)|\$\(<[[:space:]]+[^)]+\)' || true)
+}
+
+ask_verify_gate() {
+  local reason rc=0
+  {
+    reason="$(bash "$LIB_DIR/verify-gate.sh" "$@" 2>&1 >&3 3>&- </dev/null)" || rc=$?
+  } 3>&1
+  if [ "$rc" -eq 2 ]; then printf '%s' "$reason"; fi
+  return "$rc"
+}
+
+check_evidence() {
+  local n=0 at=0 rc answer message=""
+  while [ "$n" -lt "${#GATE_DIRS[@]}" ]; do
+    rc=0
+    answer="$(ask_verify_gate "${GATE_DIRS[n]}" "${GATE_WORDS[@]:at:GATE_SIZES[n]}")" || rc=$?
+    if [ "$rc" -eq 2 ] && [[ "$answer" == "verify-gate: "* ]]; then
+      block "${answer#verify-gate: }"
+    fi
+    if [ "$rc" -ne 0 ]; then
+      answer="証拠の門が動かなかったので、証拠を確かめていません (scripts/lib/verify-gate.sh, rc $rc)"
+    fi
+    if [ -n "$answer" ]; then message+="$answer"$'\n'; fi
+    at=$((at + GATE_SIZES[n]))
+    n=$((n + 1))
+  done
+  [ -n "$message" ] || return 0
+  jq -cn --arg text "${message%$'\n'}" \
+    '{systemMessage: $text, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $text}}'
 }
 
 enter_dir() { # $1=current dir, $2=target -> ENTERED (unresolvable targets stay at $1)
@@ -498,5 +540,6 @@ check_segments "$raw_command"
 if [ "$gh_pr_trigger" -eq 1 ]; then
   check_gh_pr_body_signatures
 fi
+check_evidence
 
 exit 0

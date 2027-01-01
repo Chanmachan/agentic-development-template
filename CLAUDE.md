@@ -7,7 +7,7 @@ See: @AGENTS.md
 1. **Plan** — 非自明な変更は `planner` subagent または Plan Mode (`plan-mode` skill) で計画し、計画を `tasks/{id}-todo.md`、調べと採否を `tasks/{id}-notes.md` に分けて残し、`tasks/tasks.jsonl` に状態行を追記する (`planned`/`in_progress`)。
 2. **Plan review** — 実装の前に、上位モデルの planner レビュー (判断の当否・事実誤認・抜け) → `/tacit-review plan=tasks/{id}-todo.md` の 2 段を回す。**定常工程で省略しない** (`plan-mode` skill の skip 条件に当たる軽微な変更を除く)。指摘は裏取りしてから採否を決め、結論と棄却理由を記録 (`tasks/{id}-notes.md`) に書き、その結果込みで plan の承認を求める (`.claude/rules/model-roles.md`)。
 3. **Implement** — `tdd` skill に従い、失敗するテスト → 最小実装 → リファクタの順で進める。
-4. **Verify** — lint / typecheck / test を通す (`stop-check.sh` が強制)。
+4. **Verify** — lint / typecheck / test を通す (`stop-check.sh` が強制)。commit した後、PR の前とレビューの直しの後に、変えた振る舞いを実際に動かして `verify` skill で証拠を残す。
 5. **Commit** — `.claude/rules/git.md` に従う。`main` への直接コミットと `--no-verify` は `git-guard.sh` がブロックする。PR レビュー対応は `/fix-review`。指摘ゼロまで自動で回すなら `/review-cycle`、暗黙の前提を洗うなら `/tacit-review`。
 6. **Archive** — MERGED したら `tasks/done/{id}.md` に記録を書いて開き直し、`tasks/tasks.jsonl` の当該行を `status:"done"` + `done` パスに更新してから、元の計画・記録・指示書を消す (未完の別の行が指している計画と、その記録は残す)。`/land-task` がこの順で行う。`id` は内容が一目で分かる slug。
 
@@ -31,8 +31,8 @@ See: @AGENTS.md
 
 ## Skills and subagents
 
-- `.claude/skills/` — `spec-interview`, `plan-mode`, `tdd`, `mutation-testing`, `code-review`, `repo-audit`, `orchestration`, `context-{dev,review,research,debug}` (オンデマンドロード)
-- `.agents/skills/` — `fix-review`, `handoff`, `land-task`, `multi-review`, `review-cycle`, `verify-guide` (Codex workflow / オンデマンドロード)
+- `.claude/skills/` — `spec-interview`, `plan-mode`, `tdd`, `mutation-testing`, `code-review`, `repo-audit`, `orchestration`, `verify`, `context-{dev,review,research,debug}` (オンデマンドロード)
+- `.agents/skills/` — `fix-review`, `handoff`, `land-task`, `multi-review`, `review-cycle`, `verify`, `verify-guide` (Codex workflow / オンデマンドロード)
 - `.claude/agents/` — `planner`, `code-reviewer`, `investigator`, `enumerator` (委譲時にロード)
 - `.claude/commands/` — `/fix-review`, `/review-cycle`, `/tacit-review`, `/multi-review`, `/handoff`, `/land-task`, `/verify-guide`, `/weekly-progress`, `/focus`
 - `.claude/rules/` 索引: `git` / `tasks` / `pitfalls` / `model-roles` / `comments` の 5 本は path frontmatter 無しで常時ロード、`pitfalls-<domain>.md` だけ `paths` 付き。セッション開始時に 5 本を一読 (未完タスクの確認は上記 Task tracking の明示指示)。
