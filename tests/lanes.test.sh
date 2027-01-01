@@ -49,6 +49,10 @@ case "$1" in
     fi
     if [ "${ORCA_PS_MODE:-}" = grandchild ]; then
       ( ( sleep 60 ) | cat ) &
+      gc=$!
+      if [ -n "${ORCA_GRANDCHILD_PID_FILE:-}" ]; then
+        printf '%s\n' "$gc" >"$ORCA_GRANDCHILD_PID_FILE"
+      fi
       wait
       exit 0
     fi
@@ -359,13 +363,30 @@ init_repo "$FIX"
 export ORCA_ARGS_FILE="$TMP/orca-args5"
 export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
 export ORCA_PS_MODE=grandchild
+export ORCA_GRANDCHILD_PID_FILE="$TMP/grandchild.pid"
 export LANES_ORCA_TIMEOUT=1
 START=$(date +%s)
 run_lanes "$MAIN" "$BIN" "orca timeout"
 END=$(date +%s)
 EL=$((END - START))
-[ "$EL" -le 8 ] && echo "$OUT" | grep -q 'orca: timed out' && ok "orca timeout ${EL}s" || bad "timeout el=$EL out=$OUT"
-unset LANES_ORCA_TIMEOUT ORCA_PS_MODE
+[ "$EL" -le 4 ] && echo "$OUT" | grep -q 'orca: timed out' && ok "orca timeout ${EL}s" || bad "timeout el=$EL out=$OUT"
+if [ -s "$ORCA_GRANDCHILD_PID_FILE" ]; then
+  gc="$(cat "$ORCA_GRANDCHILD_PID_FILE")"
+  wait_dead=0
+  while [ "$wait_dead" -lt 30 ]; do
+    if ! kill -0 "$gc" 2>/dev/null; then
+      ok "grandchild pid gone"
+      wait_dead=99
+    else
+      wait_dead=$((wait_dead + 1))
+      sleep 0.1
+    fi
+  done
+  [ "$wait_dead" -eq 99 ] || bad "grandchild pid $gc still alive"
+else
+  bad "grandchild pid file missing"
+fi
+unset LANES_ORCA_TIMEOUT ORCA_PS_MODE ORCA_GRANDCHILD_PID_FILE
 
 FIX="$TMP/fix-orc6"
 init_repo "$FIX"
@@ -400,7 +421,7 @@ open(sys.argv[1], "w", encoding="utf-8").write(
 PY
 run_lanes "$MAIN" "$BIN" "sanitize"
 line="$(line_for_path "$FIX/wt-san")"
-case "$line" in *"task=x y status=planned"*) ok "sanitize field" ;; *) bad "sanitize: $line" ;; esac
+case "$line" in *"task=x_y status=planned"*) ok "sanitize field" ;; *) bad "sanitize: $line" ;; esac
 WT_LINES=$(printf '%s\n' "$OUT" | grep -c '^- ')
 [ "$WT_LINES" -eq 2 ] && ok "sanitize row count" || bad "sanitize rows=$WT_LINES"
 
@@ -579,7 +600,7 @@ END=$(date +%s)
 EL=$((END - START))
 unset ORCA_STATUS_MODE LANES_ORCA_TIMEOUT
 assert_rc0_silent "orca status timeout silent"
-[ "$EL" -le 8 ] && echo "$OUT" | grep -q 'orca: timed out' && ok "orca status timeout ${EL}s" || bad "status timeout el=$EL"
+[ "$EL" -le 4 ] && echo "$OUT" | grep -q 'orca: timed out' && ok "orca status timeout ${EL}s" || bad "status timeout el=$EL"
 
 FIX="$TMP/fix-orc-own"
 init_repo "$FIX"
@@ -625,7 +646,7 @@ export ORCA_PS_JSON="$(cat "$TMP/orc-san.json")"
 run_lanes "$MAIN" "$BIN" "orca agent sanitize"
 assert_rc0_silent "orca agent sanitize silent"
 line="$(line_for_path "$FIX/wt-osan")"
-case "$line" in *"agent=a b:c d"*) ok "orca agent one line" ;; *) bad "orca agent line: $line" ;; esac
+case "$line" in *"agent=a_b:c_d"*) ok "orca agent one line" ;; *) bad "orca agent line: $line" ;; esac
 unset ORCA_PS_JSON ORCA_STATUS_JSON
 
 FIX="$TMP/fix-reg-san"
@@ -639,7 +660,7 @@ PY
 run_lanes "$MAIN" "$BIN" "registry field sanitize"
 assert_rc0_silent "registry field sanitize silent"
 line="$(line_for_path "$FIX/wt-rsan")"
-case "$line" in *"task=i d status=plan ned"*) ok "registry fields one line" ;; *) bad "registry san line: $line" ;; esac
+case "$line" in *"task=i_d status=plan_ned"*) ok "registry fields one line" ;; *) bad "registry san line: $line" ;; esac
 
 FIX="$TMP/fix-san-c1"
 init_repo "$FIX"
@@ -652,7 +673,7 @@ open(sys.argv[1], "w", encoding="utf-8").write(
 PY
 run_lanes "$MAIN" "$BIN" "sanitize c1"
 line="$(line_for_path "$FIX/wt-c1")"
-case "$line" in *"task=a b"*) ok "sanitize c1 field" ;; *) bad "sanitize c1: $line" ;; esac
+case "$line" in *"task=a_b"*) ok "sanitize c1 field" ;; *) bad "sanitize c1: $line" ;; esac
 
 FIX="$TMP/fix-u2028"
 init_repo "$FIX"
@@ -719,15 +740,128 @@ printf '%s\n' '{"id":"repo","status":"in_progress","branch":"feature/other","pr"
 run_lanes "$MAIN" "$BIN" "main folder id skip"
 assert_line_contains "main folder id skip" "$MAIN" "task=-" "by=-"
 
+echo "header and registry order"
+
+FIX="$TMP/fix-head"
+init_repo "$FIX"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-head" -b feature/head
+printf '%s\n' \
+  '{"id":"dup-id","status":"review","branch":"feature/head","pr":1}' \
+  '{"id":"dup-id","status":"planned","branch":"feature/head","pr":2}' \
+  >"$REPO/tasks/tasks.jsonl"
+run_lanes "$MAIN" "$BIN" "header count"
+echo "$OUT" | grep -q 'lanes: 2 worktrees' && ok "lanes worktree count" || bad "header: $OUT"
+assert_line_contains "dup id first row" "$FIX/wt-head" task=dup-id status=review pr=1
+
+FIX="$TMP/fix-orc0-timeout"
+init_repo "$FIX"
+export LANES_ORCA_TIMEOUT=0
+export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
+export ORCA_PS_JSON='{"result":{"worktrees":[]}}'
+run_lanes "$MAIN" "$BIN" "orca timeout zero default"
+assert_rc0_silent "orca timeout zero silent"
+echo "$OUT" | grep -q 'orca: ok' && ok "orca timeout zero uses default" || bad "timeout zero: $OUT"
+unset LANES_ORCA_TIMEOUT ORCA_STATUS_JSON ORCA_PS_JSON
+
+echo "field spoof and bidi"
+
+FIX="$TMP/fix-spoof"
+init_repo "$FIX"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-spoof" -b feature/spoof
+python3 - "$REPO/tasks/tasks.jsonl" <<'PY'
+import json, sys
+obj = {
+    "id": "t1 status=done branch=main",
+    "status": "planned",
+    "branch": "feature/spoof",
+    "pr": None,
+}
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(obj) + "\n")
+PY
+run_lanes "$MAIN" "$BIN" "registry spoof id"
+assert_line_contains "spoof id escaped" "$FIX/wt-spoof" "task=t1_status_done_branch_main"
+
+FIX="$TMP/fix-bidi"
+init_repo "$FIX"
+BIDI=$'\xe2\x80\xae'
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-bidi" -b "feature/bidi${BIDI}tail"
+WT_BIDI="$FIX/wt-bidi"
+RP_BIDI="$(cd "$WT_BIDI" && pwd -P)"
+export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
+python3 - "$TMP/bidi.json" "$RP_BIDI" "$BIDI" <<'PY'
+import json, sys
+rp, bidi = sys.argv[2], sys.argv[3]
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({
+    "result": {"worktrees": [{
+        "path": rp,
+        "agents": [{"agentType": "lane%sx" % bidi, "state": "on"}],
+    }]}
+}, ensure_ascii=False))
+PY
+export ORCA_PS_JSON="$(cat "$TMP/bidi.json")"
+run_lanes "$MAIN" "$BIN" "bidi strip"
+assert_rc0_silent "bidi silent"
+! printf '%s' "$OUT" | grep -q $'\xe2\x80\xae' && ok "bidi absent in output" || bad "bidi leaked"
+unset ORCA_PS_JSON ORCA_STATUS_JSON
+
+echo "done dir and json errors"
+
+FIX="$TMP/fix-done-ro"
+init_repo "$FIX"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-dro" -b feature/dro
+if [ "$(id -u)" -eq 0 ]; then
+  ok "done unreadable skipped (root)"
+else
+  chmod 000 "$REPO/tasks/done"
+  run_lanes "$MAIN" "$BIN" "done dir unreadable"
+  chmod 700 "$REPO/tasks/done"
+  assert_rc0_silent "done dir unreadable silent"
+  echo "$OUT" | grep -q 'lanes: 2 worktrees' && ok "done unreadable still lists" || bad "done unreadable: $OUT"
+fi
+
+FIX="$TMP/fix-deep-json"
+init_repo "$FIX"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-dj" -b feature/dj
+python3 - "$REPO/tasks/tasks.jsonl" <<'PY'
+import sys
+n = 135000
+line = ("[" * n) + "0" + ("]" * n) + "\n"
+with open(sys.argv[1], "w", encoding="utf-8") as fp:
+    fp.write(line)
+    fp.write('{"id":"ok-deep","status":"planned","branch":"feature/dj","pr":null}\n')
+PY
+run_lanes "$MAIN" "$BIN" "registry deep json"
+assert_rc0_silent "registry deep json silent"
+echo "$OUT" | grep -q 'registry: ok (1 unreadable lines)' && ok "registry deep json status" || bad "deep json registry"
+assert_line_contains "registry deep json bind" "$FIX/wt-dj" task=ok-deep
+
 echo "read-only"
 
 FIX="$TMP/fix-ro"
 init_repo "$FIX"
 git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-ro" -b feature/ro
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-gone-ro" -b feature/gone-ro
+rm -rf "$FIX/wt-gone-ro"
 printf '%s\n' '{"id":"wt-ro","status":"planned","branch":"feature/ro","pr":null}' >"$REPO/tasks/tasks.jsonl"
 SNAP_L="$TMP/ro.list" SNAP_H="$TMP/ro.hash"
 write_tree_inventory "$REPO" "$SNAP_L" "$SNAP_H"
-run_lanes "$MAIN" "$BIN" "readonly"
+BEFORE_WT="$TMP/wt-before.porcelain"
+AFTER_WT="$TMP/wt-after.porcelain"
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree list --porcelain >"$BEFORE_WT"
+GH_HIT="$TMP/gh-hit"
+BIN_RO="$TMP/bin-ro"
+link_tools "$BIN_RO" "${BASE_TOOLS[@]}"
+ln -sf "$BIN/orca" "$BIN_RO/orca"
+printf '#!/usr/bin/env bash\necho gh >>%s\n' "$GH_HIT" >"$BIN_RO/gh"
+chmod +x "$BIN_RO/gh"
+: >"$GH_HIT"
+ERR="$TMP/err-ro"
+OUT="$(cd "$MAIN" && env PATH="$BIN_RO" bash "$LANES" 2>"$ERR")"
+RC=$?
+git -c user.name=t -c user.email=t@t -C "$REPO" worktree list --porcelain >"$AFTER_WT"
+[ "$RC" -eq 0 ] && [ ! -s "$ERR" ] && ok "readonly rc0 silent" || bad "readonly rc=$RC err=$(cat "$ERR")"
+diff -q "$BEFORE_WT" "$AFTER_WT" >/dev/null 2>&1 && ok "readonly porcelain unchanged" || bad "porcelain changed"
+[ ! -s "$GH_HIT" ] && ok "readonly gh not called" || bad "gh was called: $(cat "$GH_HIT")"
 assert_tree_unchanged "$REPO" "repo" "$SNAP_L" "$SNAP_H"
 
 echo

@@ -110,14 +110,30 @@ thresholds() {
 }
 
 reset_at() {
+  local label="$1" value="$2" window="${3:-}"
+  local extra=""
   fresh
-  mid 900000
-  mid "$2"
-  mid 900000
-  silent "$1: $2 does not reset"
-  mid $(($2 - 1))
-  mid 900000
-  told "$1: $(($2 - 1)) resets" 2
+  reset_mid() {
+    local used="$1"
+    if [ -n "$window" ]; then
+      if [ "$HOOK" = "$CODEX_HOOK" ]; then
+        codex_line "$used" 0 "$window" >"$LOG"
+      else
+        usage_line 0 "$used" 0 >"$LOG"
+        extra='"context_window":{"context_window_size":'"$window"'}'
+      fi
+      fire PreToolUse "$extra"
+    else
+      mid "$used"
+    fi
+  }
+  reset_mid 900000
+  reset_mid "$value"
+  reset_mid 900000
+  silent "$label: $value does not reset"
+  reset_mid $(($2 - 1))
+  reset_mid 900000
+  told "$label: $(($2 - 1)) resets" 2
 }
 
 export CLAUDE_PROJECT_DIR="$LANE"
@@ -164,6 +180,7 @@ for HOOK in "$CLAUDE_HOOK" "$CODEX_HOOK"; do
   unset CONTEXT_CHECKPOINT_RESET
   reset_at "$name default reset above a lowered soft" 80000
   unset CONTEXT_CHECKPOINT_SOFT
+  reset_at "$name window 200k reset boundary" 80000 200000
 
   echo "$name once per stage"
   fresh
@@ -396,9 +413,17 @@ echo "Claude messages"
 fresh
 end 250000
 contains "lane: stop-check red comes first" '1. 同時に stop-check も止めているなら、その赤を先に直す'
+contains "lane: stop-check not at end" 'この続きの終わりでは stop-check は走らない'
+contains "lane: no tracked edits except fixes" '検査の直しのほかは、git に入るファイルの中身を変えない'
 contains "lane: the check command" '`bash scripts/check.sh worktree`'
+contains "lane: git touch or red triggers check" 'この続きで git に入るファイルを触ったか、stop-check が赤だったなら、'
 contains "lane: no OK until green" '緑になるまで「区切り OK」を送らない'
+contains "lane: red without OK" '直せなければ、送らずに赤と報告する'
 contains "lane: green is confirmed before the OK" '緑だったと確かめる。それから PM に「区切り OK」'
+contains "lane: working if background left" '背景の作業が残っていれば、代わりに「作業中」と送る'
+contains "lane: no duplicate OK" 'この区切りでもう送っていれば送らない'
+contains "lane: ask human clear if no PM" 'PM がいなければ、人間に `/clear` を頼む'
+contains "lane: commit by project rules" 'プロジェクトの決まりに従って commit する'
 contains "lane: notes" 'tasks/<id>-notes.md'
 contains "lane: roles stay" '役割や承認は変わらない'
 before="${OUT%%3. 残っている変更*}"
@@ -407,8 +432,14 @@ fresh
 CLAUDE_PROJECT_DIR="$MAIN"
 end 250000
 stopped "main checkout stops" 1
+contains "main: stop-check red comes first" '1. 同時に stop-check も止めているなら、その赤を先に直す'
+contains "main: stop-check not at end" 'この続きの終わりでは stop-check は走らない'
+contains "main: no tracked edits except fixes" '検査の直しのほかは、git に入るファイルの中身を変えない'
 contains "main: the check command" '`bash scripts/check.sh worktree`'
+contains "main: git touch or red triggers check" 'この続きで git に入るファイルを触ったか、stop-check が赤だったなら、'
 contains "main: no clear until green" '緑になるまで `/clear` を頼まない'
+contains "main: red without asking clear" '直せなければ、頼まずに赤と報告する'
+contains "main: commit by project rules" 'プロジェクトの決まりに従って commit する'
 contains "main: handover without notes" '無ければ会話に'
 contains "main: ends by asking for clear" '人間に `/clear` を頼んで終える'
 lacks "main: nothing about the OK message" '区切り OK'
@@ -428,6 +459,13 @@ silent "no CLAUDE_PROJECT_DIR: the end is silent"
 mid 250000
 told "no CLAUDE_PROJECT_DIR: the midway notice still speaks" 1
 contains "midway: work goes on" '作業は止めなくてよい'
+fresh
+CLAUDE_PROJECT_DIR="$LANE"
+mid 250000
+told "lane midway speaks" 1
+contains "midway: slice boundary" '今のスライスを終えた所で区切る'
+contains "midway: no new slice" '新しいスライスは始めず'
+contains "midway: roles unchanged" '役割や承認は変わらない'
 
 HOOK="$CODEX_HOOK"
 export HOOK_PROFILE=strict

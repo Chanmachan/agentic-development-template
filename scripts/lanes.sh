@@ -27,8 +27,9 @@ import subprocess
 import sys
 
 SANITIZE_RE = re.compile(
-    r"[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+"
+    r"[\x00-\x1f\x7f\u0080-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]+"
 )
+FIELD_UNSAFE_RE = re.compile(r"[\s=\[\],]+")
 ASC_ALNUM = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 BEFORE_BAD = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
 AFTER_BAD = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/-")
@@ -39,6 +40,13 @@ def sanitize(val):
     if not isinstance(val, str):
         return "-"
     return SANITIZE_RE.sub(" ", val)
+
+
+def field_safe(val):
+    if not isinstance(val, str):
+        return "-"
+    s = FIELD_UNSAFE_RE.sub("_", val)
+    return s if s else "-"
 
 
 def fmt_field(val):
@@ -52,7 +60,9 @@ def fmt_field(val):
         return str(int(val)) if val.is_integer() else str(val)
     if isinstance(val, str):
         s = sanitize(val)
-        return s if s else "-"
+        if not s:
+            return "-"
+        return field_safe(s)
     return "-"
 
 
@@ -94,7 +104,7 @@ def parse_registry(path):
                 continue
             try:
                 obj = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError, RecursionError):
                 bad += 1
                 continue
             if not isinstance(obj, dict):
@@ -181,7 +191,11 @@ def match_done_files(done_dir, branch):
     if not os.path.isdir(done_dir):
         return []
     hits = []
-    for name in os.listdir(done_dir):
+    try:
+        names = os.listdir(done_dir)
+    except OSError:
+        return []
+    for name in names:
         if not name.endswith(".md"):
             continue
         path = os.path.join(done_dir, name)
@@ -230,21 +244,26 @@ def bind_task(entry, rows, done_dir, is_main):
         if matched is None:
             continue
         if by_name == "done-file" and matched == [None, None]:
-            return "?", "?", "-", by_name
+            return "?", "?", "-", field_safe(by_name)
         if not matched:
             continue
         if len(matched) > 1:
             ids = {r.get("id") for r in matched}
             if len(ids) > 1:
-                return "?", "?", "-", by_name
+                return "?", "?", "-", field_safe(by_name)
         r = matched[0]
         if by_name == "done-file":
-            return fmt_field(r.get("id")), "done", fmt_field(r.get("pr")), by_name
+            return (
+                fmt_field(r.get("id")),
+                "done",
+                fmt_field(r.get("pr")),
+                field_safe(by_name),
+            )
         return (
             fmt_field(r.get("id")),
             fmt_field(r.get("status")),
             fmt_field(r.get("pr")),
-            by_name,
+            field_safe(by_name),
         )
     return "-", "-", "-", "-"
 
@@ -303,7 +322,7 @@ def load_orca():
         return {}, "not running"
     try:
         status = json.loads(out.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
         return {}, "not running"
     if not isinstance(status, dict):
         return {}, "not running"
@@ -320,7 +339,7 @@ def load_orca():
         return {}, "unreadable"
     try:
         ps = json.loads(out2.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
         return {}, "unreadable"
     if not isinstance(ps, dict):
         return {}, "unreadable"
@@ -369,7 +388,9 @@ def format_agents(agents):
             at = "-"
         if not isinstance(st, str):
             st = "-"
-        parts.append("%s:%s" % (sanitize(at), sanitize(st)))
+        parts.append(
+            "%s:%s" % (field_safe(sanitize(at)), field_safe(sanitize(st)))
+        )
     if not parts:
         return "-"
     return ",".join(parts)
@@ -409,7 +430,7 @@ def main():
         is_main = i == 0
         path = sanitize(entry["path"])
         branch = branch_label(entry)
-        branch_out = sanitize(branch) if branch else "-"
+        branch_out = field_safe(sanitize(branch)) if branch else "-"
         task, status, pr, by = bind_task(entry, rows, done_dir, is_main)
         rp = os.path.realpath(entry["path"])
         agent = orca_map.get(rp, "-")
