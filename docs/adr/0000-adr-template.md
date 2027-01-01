@@ -7,8 +7,7 @@
 
 ## Context
 
-What is the situation that motivated this decision? Describe the forces at play —
-technical, political, social, or business. Keep this factual and neutral.
+What problem actually happened? State facts a reader can check.
 
 ## Decision
 
@@ -36,7 +35,7 @@ What did we decide to do? State it clearly in the active voice.
 
 ## 古い ADR との関係
 
-<!-- Only when this ADR changes or depends on an earlier decision. Delete otherwise. -->
+<!-- Only when this ADR changes an earlier decision. Delete otherwise. -->
 
 | ADR | 節 | 関係 |
 |---|---|---|

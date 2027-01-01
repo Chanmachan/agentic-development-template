@@ -88,12 +88,8 @@ assert_adr_date_ignored() {
   out="$(cd "$TMP2" && env "$@" bash "$HOOK" 2>&1)" || rc=$?
 
   [ "$rc" -eq 0 ] || { echo "FAIL [2 $label]: expected exit 0 (rc=$rc)"; case_fail=1; }
-  if grep -qi "last-validated" <<<"$out"; then
-    echo "FAIL [2 $label]: output should not mention last-validated"
-    case_fail=1
-  fi
-  if grep -qF "DOC_HEALTH" <<<"$out"; then
-    echo "FAIL [2 $label]: output should not mention DOC_HEALTH"
+  if [ -n "$out" ]; then
+    echo "FAIL [2 $label]: expected no output"
     case_fail=1
   fi
 
