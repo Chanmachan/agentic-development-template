@@ -788,6 +788,144 @@ EOF" "$GG_WT"
   unset HOOK_PROFILE
 done
 
+EV="$TMP/ev/main"
+EV_WT="$TMP/ev/wt"
+EV_MARKER="$TMP/ev/gate-calls"
+mkdir -p "$EV/.claude" "$EV/.codex"
+cp -R "$REPO_ROOT/.claude/hooks" "$EV/.claude/hooks"
+cp -R "$REPO_ROOT/.codex/hooks" "$EV/.codex/hooks"
+cp -R "$REPO_ROOT/scripts" "$EV/scripts"
+cp "$REPO_ROOT/.gitignore" "$EV/"
+git init -q --bare -b main "$TMP/ev/origin.git"
+git -C "$EV" init -q -b main
+git -C "$EV" config user.email hooks@test
+git -C "$EV" config user.name hooks
+git -C "$EV" add -A
+git -C "$EV" commit -qm init
+git -C "$EV" remote add origin "$TMP/ev/origin.git"
+git -C "$EV" push -q origin main
+mkdir "$EV/tasks"
+(cd "$EV" && bash scripts/sync-tasks.sh upsert t1 status=in_progress) >/dev/null
+ev_commit() {
+  mkdir -p "$1/src"
+  echo "$2" >>"$1/src/$2.txt"
+  git -C "$1" add -A
+  git -C "$1" commit -qm "$2"
+}
+git -C "$EV" checkout -q -b feature/bare
+ev_commit "$EV" bare
+git -C "$EV" worktree add -q -b feature/proved "$EV_WT" main
+ln -s "$EV/tasks" "$EV_WT/tasks"
+ev_commit "$EV_WT" proved
+(cd "$EV_WT" && bash scripts/verify.sh t1 run -- true) >/dev/null 2>&1
+git -C "$EV_WT" push -q origin feature/proved 2>/dev/null
+git -C "$EV_WT" branch feature/behind main
+git -C "$EV_WT" push -q origin feature/proved:refs/heads/feature/behind 2>/dev/null
+EV_BARE="$(git -C "$EV" rev-parse --short=12 HEAD)"
+EV_GATE="$EV/scripts/lib/verify-gate.sh"
+
+ev_guard() {
+  OUT="$(cd "${2:-$EV}" && jq -n --arg command "$1" '{tool_input: {command: $command}}' \
+    | bash "$EV/$HOOK" 2>"$TMP/ev/err")"
+  RC=$?
+  ERR="$(cat "$TMP/ev/err")"
+}
+ev_check() {
+  local name="$1"
+  shift
+  "$@" && ok "$name" || bad "$name (rc=$RC out=$OUT err=$ERR)"
+}
+ev_silent() { [ "$RC" -eq 0 ] && [ -z "$OUT$ERR" ]; }
+ev_tells() {
+  local text
+  [ "$RC" -eq 0 ] && [ -z "$ERR" ] || return 1
+  printf '%s' "$OUT" | jq -se 'length == 1 and (.[0]
+    | keys == ["hookSpecificOutput", "systemMessage"]
+    and (.hookSpecificOutput | keys == ["additionalContext", "hookEventName"])
+    and .hookSpecificOutput.hookEventName == "PreToolUse"
+    and .hookSpecificOutput.additionalContext == .systemMessage
+    and ([.. | objects | has("permissionDecision")] | any | not))' >/dev/null || return 1
+  for text in "$@"; do
+    printf '%s' "$OUT" | jq -e --arg text "$text" '.systemMessage | contains($text)' >/dev/null || return 1
+  done
+}
+ev_stops() {
+  [ "$RC" -eq 2 ] && [ -z "$OUT" ] && [[ "$ERR" == "BLOCKED by git-guard: "* && "$ERR" == *"$1"* ]]
+}
+
+for HOOK in .claude/hooks/git-guard.sh .codex/hooks/git-guard.sh; do
+  echo "$HOOK (evidence gate)"
+  unset HOOK_PROFILE
+  ev_guard "gh pr create --title t --body b"
+  ev_check "no evidence, HOOK_PROFILE unset -> told, not blocked" ev_tells "証拠が無い" "$EV_BARE"
+  ev_guard "gh pr create --title t --body b" "$EV_WT"
+  ev_check "evidence -> no output" ev_silent
+  ev_guard "cd $EV_WT && gh pr create --title t"
+  ev_check "cd <worktree with evidence> && gh pr create -> no output" ev_silent
+  ev_guard "cd $EV && gh pr create --title t" "$EV_WT"
+  ev_check "cd <checkout without evidence> && gh pr create -> told" ev_tells "$EV_BARE"
+  ev_guard "(cd $EV_WT && git status); gh pr create --title t"
+  ev_check "a cd inside a subshell does not move the gate" ev_tells "$EV_BARE"
+  ev_guard "url=\$(cd $EV_WT && gh pr create --title t)"
+  ev_check "inside an assigned substitution -> no output" ev_silent
+  ev_guard "gh pr create --head feature/proved --title t"
+  ev_check "--head with evidence -> no output" ev_silent
+  ev_guard "gh pr create --head feature/behind --title t"
+  ev_check "--head that differs from GitHub -> blocked" ev_stops "feature/behind"
+  ev_guard "gh pr create --head feature/none --title t"
+  ev_check "--head that is missing -> blocked" ev_stops "feature/none"
+  ev_guard "gh -R o/r pr create --title t"
+  ev_check "-R right after gh -> cannot be judged" ev_tells "証拠があるか判定できない"
+  ev_guard "gh pr create --title 'a b' --body \"\$(cat <<'BODY'
+it's --head feature/none
+BODY
+)\" --head feature/proved"
+  ev_check "a here-document body is not read as flags" ev_silent
+  ev_guard "cd $EV_WT && gh pr create -t a; cd $EV && gh pr create -t b"
+  ev_check "the second gh pr create is judged too" ev_tells "$EV_BARE"
+  ev_guard "gh pr create -t a; gh pr create -t b -R o/r"
+  ev_check "two messages are both told" ev_tells "$EV_BARE" $'\n証拠があるか判定できない'
+  ev_guard "gh pr create -t a && gh pr create -t b -H feature/none"
+  ev_check "the second gh pr create can block" ev_stops "feature/none"
+  ev_guard "gh pr create --head feature/none --body 'Generated with Claude Code'"
+  { [ "$RC" -eq 2 ] && [[ "$ERR" == *"agent tool signature"* && "$ERR" != *"feature/none"* ]]; } \
+    && ok "the signature check comes first" || bad "signature first (rc=$RC out=$OUT err=$ERR)"
+  ev_guard "gh pr create -t t && git push -f origin main"
+  ev_check "a later forbidden command still blocks" ev_stops "force-push"
+
+  cp "$EV_GATE" "$TMP/ev/gate"
+  printf 'printf "[%%s]" "$@" >>"%s"\necho >>"%s"\n' "$EV_MARKER" "$EV_MARKER" >"$EV_GATE"
+  rm -f "$EV_MARKER"
+  for command in "gh pr edit 1 --title t" "gh pr view 1" "gh pr comment 1 --body 'gh pr create'" "gh issue create" \
+    "echo gh pr create" "git status" "gh pr create --body 'Generated with Claude Code'"; do
+    ev_guard "$command"
+    [ ! -e "$EV_MARKER" ] && ok "the gate does not run: $command" || bad "the gate ran: $command"
+  done
+  ev_guard "cd $EV_WT && gh -R o/r pr create -t 'a b' -b ''"
+  [ "$(cat "$EV_MARKER" 2>/dev/null)" = "[$EV_WT][-R][o/r][pr][create][-t][a b][-b][]" ] \
+    && ok "the gate gets the folder and the words after gh" || bad "gate words: $(cat "$EV_MARKER" 2>/dev/null)"
+
+  while IFS='|' read -r name body; do
+    printf '%b' "$body" >"$EV_GATE"
+    ev_guard "gh pr create -t t"
+    ev_check "gate that $name -> told, not blocked" ev_tells "証拠の門が動かなかった"
+  done <<'GATES'
+has a syntax error|if (\n
+exits 7|echo noise\nexit 7\n
+exits 1|exit 1\n
+exits 2 without a reason|exit 2\n
+GATES
+  printf 'echo warning >&2\n' >"$EV_GATE"
+  ev_guard "gh pr create -t t"
+  ev_check "stderr of a gate that says nothing is dropped" ev_silent
+  rm "$EV_GATE"
+  ev_guard "gh pr create -t t"
+  ev_check "missing gate -> told, not blocked" ev_tells "証拠の門が動かなかった"
+  ev_guard "git status"
+  ev_check "missing gate does not touch other commands" ev_silent
+  cp "$TMP/ev/gate" "$EV_GATE"
+done
+
 # ---------------------------------------------------------------------------
 # suggest-compact profile gate — the two ports are deliberately NOT identical
 # (and so are excluded from tests/harness-parity.test.sh): .claude runs on

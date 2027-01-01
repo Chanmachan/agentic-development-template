@@ -524,6 +524,8 @@ for value in '' . ./src .. ../x src/../x src/.. a..b /etc/x / 'src/*' 'a?' 'a[b'
   ALLOW=(src/ "$value")
   run_worker; expect_preflight "4 allow [$value]" 4
 done
+ALLOW=(scripts/verify.sh)
+run_worker; expect_preflight "4 allow scripts/verify.sh names a guard" 4 "names a guard: scripts/verify.sh"
 for value in scripts/ .claude/ new/dir/ no-such-file.txt '日本 語.txt' .claude/hooks-notes.md; do
   ALLOW=("$value")
   rm -rf "$CFG/run.args" "$OUT"
