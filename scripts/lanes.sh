@@ -18,13 +18,18 @@ fi
 
 exec python3 - <<'PY'
 import json
+import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 
-SANITIZE_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]+")
+SANITIZE_RE = re.compile(
+    r"[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+"
+)
+ASC_ALNUM = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 BEFORE_BAD = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
 AFTER_BAD = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/-")
 SYNC_LOCAL = "missing: run bash scripts/sync-local-docs.sh"
@@ -41,8 +46,10 @@ def fmt_field(val):
         return "-"
     if isinstance(val, bool):
         return "true" if val else "false"
-    if isinstance(val, (int, float)) and isinstance(val, bool) is False:
-        return str(int(val)) if isinstance(val, float) and val.is_integer() else str(val)
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        return str(int(val)) if val.is_integer() else str(val)
     if isinstance(val, str):
         s = sanitize(val)
         return s if s else "-"
@@ -71,14 +78,19 @@ def parse_registry(path):
     if not os.path.exists(path):
         return [], SYNC_LOCAL
     try:
-        fp = open(path, encoding="utf-8")
+        fp = open(path, "rb")
     except OSError:
         return [], "unreadable"
     rows = []
     bad = 0
     with fp:
-        for line in fp:
-            if not line.strip():
+        for raw in fp:
+            if not raw.strip():
+                continue
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                bad += 1
                 continue
             try:
                 obj = json.loads(line)
@@ -86,6 +98,10 @@ def parse_registry(path):
                 bad += 1
                 continue
             if not isinstance(obj, dict):
+                bad += 1
+                continue
+            tid = obj.get("id")
+            if tid is not None and not isinstance(tid, str):
                 bad += 1
                 continue
             rows.append(obj)
@@ -97,7 +113,7 @@ def parse_registry(path):
 def parse_worktrees(text):
     entries = []
     cur = None
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line == "":
             if cur:
                 entries.append(cur)
@@ -109,16 +125,9 @@ def parse_worktrees(text):
             cur = {"path": line[9:], "prunable": False}
         elif cur is None:
             continue
-        elif line.startswith("HEAD "):
-            cur["head"] = line[5:]
         elif line.startswith("branch "):
-            br = line[7:]
-            if br == "(detached)":
-                cur["detached"] = True
-                cur["branch_ref"] = None
-            else:
-                cur["detached"] = False
-                cur["branch_ref"] = br
+            cur["detached"] = False
+            cur["branch_ref"] = line[7:]
         elif line == "detached":
             cur["detached"] = True
             cur["branch_ref"] = None
@@ -158,8 +167,9 @@ def branch_in_text(branch, text):
             nxt = text[idx + n]
             if nxt in AFTER_BAD:
                 ok = False
-            elif nxt == "." and idx + n + 1 < len(text) and text[idx + n + 1].isalnum():
-                ok = False
+            elif nxt == "." and idx + n + 1 < len(text):
+                if text[idx + n + 1] in ASC_ALNUM:
+                    ok = False
         if ok:
             return True
         start = idx + 1
@@ -176,7 +186,7 @@ def match_done_files(done_dir, branch):
             continue
         path = os.path.join(done_dir, name)
         try:
-            body = open(path, encoding="utf-8").read()
+            body = open(path, encoding="utf-8", errors="replace").read()
         except OSError:
             continue
         if branch_in_text(branch, body):
@@ -252,7 +262,7 @@ def orca_timeout():
         v = float(raw)
     except (TypeError, ValueError):
         return 5.0
-    if v <= 0:
+    if not math.isfinite(v) or v <= 0:
         return 5.0
     return v
 
@@ -266,7 +276,7 @@ def orca_run(argv, timeout_sec):
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-    except FileNotFoundError:
+    except OSError:
         return None, "missing"
     try:
         out, _ = proc.communicate(timeout=timeout_sec)
@@ -282,40 +292,44 @@ def orca_run(argv, timeout_sec):
     return out, None
 
 
-def load_orca(src):
-    if not shutil_which("orca"):
-        return {}, "not installed", None
+def load_orca():
+    if not shutil.which("orca"):
+        return {}, "not installed"
     timeout = orca_timeout()
     out, err = orca_run(["status", "--json"], timeout)
     if err == "timed out":
-        return {}, "timed out", None
+        return {}, "timed out"
     if err or out is None:
-        return {}, "not running", None
+        return {}, "not running"
     try:
         status = json.loads(out.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
-        return {}, "not running", None
+        return {}, "not running"
+    if not isinstance(status, dict):
+        return {}, "not running"
     rt = status.get("result")
     if not isinstance(rt, dict):
-        return {}, "not running", None
+        return {}, "not running"
     runtime = rt.get("runtime")
     if not isinstance(runtime, dict) or runtime.get("reachable") is not True:
-        return {}, "not running", None
+        return {}, "not running"
     out2, err2 = orca_run(["worktree", "ps", "--json"], timeout)
     if err2 == "timed out":
-        return {}, "timed out", None
+        return {}, "timed out"
     if err2 or out2 is None:
-        return {}, "unreadable", None
+        return {}, "unreadable"
     try:
         ps = json.loads(out2.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
-        return {}, "unreadable", None
+        return {}, "unreadable"
+    if not isinstance(ps, dict):
+        return {}, "unreadable"
     res = ps.get("result")
     if not isinstance(res, dict):
-        return {}, "unreadable", None
+        return {}, "unreadable"
     wts = res.get("worktrees")
     if not isinstance(wts, list):
-        return {}, "unreadable", None
+        return {}, "unreadable"
     partial = res.get("truncated") is True
     by_path = {}
     for item in wts:
@@ -327,11 +341,19 @@ def load_orca(src):
         rp = os.path.realpath(p)
         agents = item.get("agents")
         agent_s = format_agents(agents)
-        by_path[rp] = agent_s
+        prev = by_path.get(rp)
+        if prev is None:
+            by_path[rp] = agent_s
+        elif agent_s == "-":
+            continue
+        elif prev == "-":
+            by_path[rp] = agent_s
+        else:
+            by_path[rp] = prev + "," + agent_s
     label = "ok"
     if partial:
         label = "partial (the list was truncated)"
-    return by_path, label, None
+    return by_path, label
 
 
 def format_agents(agents):
@@ -351,17 +373,6 @@ def format_agents(agents):
     if not parts:
         return "-"
     return ",".join(parts)
-
-
-def shutil_which(cmd):
-    path = os.environ.get("PATH", "")
-    for part in path.split(os.pathsep):
-        if not part:
-            continue
-        cand = os.path.join(part, cmd)
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    return None
 
 
 def tags_for(entry, is_main, status):
@@ -388,7 +399,7 @@ def main():
         sys.exit(1)
     entries = parse_worktrees(wt_text)
     rows, reg_status = parse_registry(registry_path)
-    orca_map, orca_status, _ = load_orca(src)
+    orca_map, orca_status = load_orca()
 
     print("lanes: %d worktrees" % len(entries))
     print("registry: %s" % reg_status)
