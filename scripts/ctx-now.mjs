@@ -23,20 +23,9 @@ function positiveNumber(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const envWindow = positiveNumber(process.env.SUGGEST_COMPACT_WINDOW, null);
-const threshold = positiveNumber(
-  process.env.SUGGEST_COMPACT_THRESHOLD,
-  envWindow === null ? 200_000 : Math.floor(envWindow * 0.7),
-);
-const explicitThreshold2 = positiveNumber(process.env.SUGGEST_COMPACT_THRESHOLD_2, null);
-
-function resolveThreshold2() {
-  if (explicitThreshold2 !== null && explicitThreshold2 > threshold) return explicitThreshold2;
-  if (envWindow !== null && envWindow > threshold) return threshold + (envWindow - threshold) / 2;
-  return Math.floor((threshold * 7) / 5);
-}
-
-const threshold2 = resolveThreshold2();
+const threshold = positiveNumber(process.env.CONTEXT_CHECKPOINT_SOFT, 200_000);
+const hardLimit = positiveNumber(process.env.CONTEXT_CHECKPOINT_HARD, 280_000);
+const threshold2 = threshold >= hardLimit ? Math.floor((threshold * 7) / 5) : hardLimit;
 const FIRST_TAIL_BYTES = 256 * 1024;
 const MAX_TAIL_BYTES = 16 * 1024 * 1024;
 

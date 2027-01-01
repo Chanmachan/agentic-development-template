@@ -72,7 +72,7 @@ PROTECTED_PATTERNS=(
   "protect-shell.sh"
   "enforce-model.sh"
   "lib/profile.sh"
-  "suggest-compact.mjs"
+  "context-checkpoint.mjs"
   "git-guard.sh"
   "grok-worker.sh"
   "shell-scan.sh"

@@ -18,16 +18,17 @@ git_quiet() { git -c user.email=test@example.com -c user.name=test "$@" >/dev/nu
 
 CLAUDE_EXPECT=(
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
-  'node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
+  'node "$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-shell.sh"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
+  'node "$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs"'
 )
 
 CODEX_EXPECT=(
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
-  'node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
+  'node "$(git rev-parse --show-toplevel)/.codex/hooks/context-checkpoint.mjs"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-shell.sh"'
   'bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
@@ -40,17 +41,18 @@ CODEX_SESSION_EXPECT="bash \"\$(git rev-parse --show-toplevel)/scripts/sync-loca
 CLAUDE_WIRING_EXPECT=(
   'SessionStart|startup|fork|bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/worktree-setup.sh"'
   'PreToolUse|Write|Edit|MultiEdit|NotebookEdit|Delete|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-config.sh"'
-  'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/suggest-compact.mjs"'
+  'PreToolUse|*|node "$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.sh"'
   'PreToolUse|Bash|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/protect-shell.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$CLAUDE_PROJECT_DIR/.claude/hooks/post-lint.sh"'
   'Stop||bash "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.sh"'
+  'Stop||node "$CLAUDE_PROJECT_DIR/.claude/hooks/context-checkpoint.mjs"'
 )
 
 CODEX_WIRING_EXPECT=(
   "SessionStart|startup|fork|$CODEX_SESSION_EXPECT"
   'PreToolUse|Write|Edit|MultiEdit|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-config.sh"'
-  'PreToolUse|*|node "$(git rev-parse --show-toplevel)/.codex/hooks/suggest-compact.mjs"'
+  'PreToolUse|*|node "$(git rev-parse --show-toplevel)/.codex/hooks/context-checkpoint.mjs"'
   'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh"'
   'PreToolUse|Bash|bash "$(git rev-parse --show-toplevel)/.codex/hooks/protect-shell.sh"'
   'PostToolUse|Write|Edit|MultiEdit|bash "$(git rev-parse --show-toplevel)/.codex/hooks/post-lint.sh"'
@@ -132,10 +134,10 @@ compare_wiring_lines "Codex" collect_codex_wiring "${CODEX_WIRING_EXPECT[@]}"
 
 claude_cmds=()
 while IFS= read -r line; do claude_cmds+=("$line"); done < <(collect_claude_commands)
-if [ "${#claude_cmds[@]}" -eq 6 ]; then
-  ok "Claude hook command count is 6"
+if [ "${#claude_cmds[@]}" -eq 7 ]; then
+  ok "Claude hook command count is 7"
 else
-  bad "Claude hook command count want 6 got ${#claude_cmds[@]}"
+  bad "Claude hook command count want 7 got ${#claude_cmds[@]}"
 fi
 idx=0
 for want in "${CLAUDE_EXPECT[@]}"; do
@@ -166,15 +168,18 @@ on_failure() {
 pc_of="$(on_failure "$CLAUDE_SETTINGS" protect-config.sh)"
 gg_of="$(on_failure "$CLAUDE_SETTINGS" git-guard.sh)"
 ps_of="$(on_failure "$CLAUDE_SETTINGS" protect-shell.sh)"
-other_of="$(on_failure "$CLAUDE_SETTINGS" suggest-compact.mjs)"
+other_of="$(on_failure "$CLAUDE_SETTINGS" context-checkpoint.mjs)"
 pl_of="$(on_failure "$CLAUDE_SETTINGS" post-lint.sh)"
 sc_of="$(on_failure "$CLAUDE_SETTINGS" stop-check.sh)"
 [ "$pc_of" = "block" ] && ok "protect-config onFailure block" || bad "protect-config onFailure want block got $pc_of"
 [ "$gg_of" = "block" ] && ok "git-guard onFailure block" || bad "git-guard onFailure want block got $gg_of"
 [ "$ps_of" = "block" ] && ok "protect-shell onFailure block" || bad "protect-shell onFailure want block got $ps_of"
-[ "$other_of" = absent ] && ok "suggest-compact has no onFailure" || bad "suggest-compact onFailure should be absent got $other_of"
+[ "$other_of" = "absent absent" ] && ok "context-checkpoint has no onFailure" || bad "context-checkpoint onFailure should be absent got $other_of"
 [ "$pl_of" = absent ] && ok "post-lint has no onFailure" || bad "post-lint onFailure should be absent got $pl_of"
 [ "$sc_of" = absent ] && ok "stop-check has no onFailure" || bad "stop-check onFailure should be absent got $sc_of"
+
+got="$(jq -c '[.hooks.Stop[].hooks[] | select(.command | contains("/context-checkpoint.mjs")) | .timeout]' "$CLAUDE_SETTINGS")"
+[ "$got" = "[10]" ] && ok "the context-checkpoint Stop hook has timeout 10" || bad "context-checkpoint Stop timeout want [10] got $got"
 
 codex_of_count="$(jq '[.. | objects | select(has("onFailure"))] | length' "$CODEX_HOOKS")"
 [ "$codex_of_count" -eq 3 ] && ok "Codex has exactly three onFailure keys" \
@@ -257,15 +262,19 @@ echo "Claude wired execution from subfolder"
 FIX="$(make_exec_fixture)"
 export HOOK_PROFILE=strict
 export CLAUDE_PROJECT_DIR="$FIX"
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
+unset CONTEXT_CHECKPOINT_SOFT CONTEXT_CHECKPOINT_HARD CONTEXT_CHECKPOINT_RESET
+export CONTEXT_CHECKPOINT_STATE_DIR="$(dirname "$FIX")/state"
+mkdir "$CONTEXT_CHECKPOINT_STATE_DIR"
 
 wired_command() {
-  jq -r --arg file "/$2" '.hooks[][].hooks[].command | select(contains($file))' "$1"
+  jq -r --arg file "/$2" --arg event "${3:-}" '.hooks | to_entries[] | select($event == "" or .key == $event)
+    | .value[].hooks[].command | select(contains($file))' "$1"
 }
 PC_CMD="$(wired_command "$CLAUDE_SETTINGS" protect-config.sh)"
 GG_CMD="$(wired_command "$CLAUDE_SETTINGS" git-guard.sh)"
 PS_CMD="$(wired_command "$CLAUDE_SETTINGS" protect-shell.sh)"
-SC_CMD="$(wired_command "$CLAUDE_SETTINGS" suggest-compact.mjs)"
+SC_CMD="$(wired_command "$CLAUDE_SETTINGS" context-checkpoint.mjs PreToolUse)"
+SC_STOP_CMD="$(wired_command "$CLAUDE_SETTINGS" context-checkpoint.mjs Stop)"
 PL_CMD="$(wired_command "$CLAUDE_SETTINGS" post-lint.sh)"
 STOP_CMD="$(wired_command "$CLAUDE_SETTINGS" stop-check.sh)"
 
@@ -292,10 +301,14 @@ run_wired_merged "$FIX" "$PS_CMD" '{"tool_input":{"command":"git status"}}'
 
 TRANSCRIPT="$FIX/over.jsonl"
 usage_line 0 900000 0 >"$TRANSCRIPT"
-run_wired_stdout "$FIX" "$SC_CMD" "$(printf '{"transcript_path":"%s"}' "$TRANSCRIPT")"
-echo "$OUT" | grep -q 'suggest-compact' \
-  && ok "Claude suggest-compact warns at 900k from sub" \
-  || bad "Claude suggest-compact rc=$RC out=$OUT"
+run_wired_stdout "$FIX" "$SC_CMD" "$(printf '{"hook_event_name":"PreToolUse","session_id":"claude","transcript_path":"%s"}' "$TRANSCRIPT")"
+echo "$OUT" | grep -q 'context-checkpoint' \
+  && ok "Claude context-checkpoint warns at 900k from sub" \
+  || bad "Claude context-checkpoint rc=$RC out=$OUT"
+run_wired_stdout "$FIX" "$SC_STOP_CMD" "$(printf '{"hook_event_name":"Stop","session_id":"claude","transcript_path":"%s"}' "$TRANSCRIPT")"
+printf '%s' "$OUT" | jq -e '.decision == "block"' >/dev/null 2>&1 \
+  && ok "Claude context-checkpoint stops at 900k from sub" \
+  || bad "Claude context-checkpoint Stop rc=$RC out=$OUT"
 
 run_wired_stdout "$FIX" "$PL_CMD" '{}'
 [ "$RC" -eq 0 ] && ok "Claude post-lint empty input from sub" \
@@ -310,7 +323,7 @@ run_wired_stdout "$FIX" "$STOP_CMD" '{"stop_hook_active":false}'
 unset CLAUDE_PROJECT_DIR
 echo "Codex wired execution from subfolder"
 CODEX_PC_CMD="$(wired_command "$CODEX_HOOKS" protect-config.sh)"
-CODEX_SC_CMD="$(wired_command "$CODEX_HOOKS" suggest-compact.mjs)"
+CODEX_SC_CMD="$(wired_command "$CODEX_HOOKS" context-checkpoint.mjs)"
 CODEX_GG_CMD="$(wired_command "$CODEX_HOOKS" git-guard.sh)"
 CODEX_PS_CMD="$(wired_command "$CODEX_HOOKS" protect-shell.sh)"
 CODEX_PL_CMD="$(wired_command "$CODEX_HOOKS" post-lint.sh)"
@@ -336,11 +349,11 @@ run_wired_merged "$FIX" "$CODEX_PS_CMD" '{"tool_input":{"command":"git status"}}
 { [ "$RC" -eq 0 ] && [ -z "$OUT" ]; } && ok "Codex protect-shell allows git status from sub" \
   || bad "Codex protect-shell status rc=$RC out=$OUT"
 
-usage_line 0 900000 0 >"$TRANSCRIPT"
-run_wired_stdout "$FIX" "$CODEX_SC_CMD" "$(printf '{"transcript_path":"%s"}' "$TRANSCRIPT")"
-echo "$OUT" | grep -q 'suggest-compact' \
-  && ok "Codex suggest-compact warns at 900k from sub" \
-  || bad "Codex suggest-compact rc=$RC out=$OUT"
+printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":900000}}}}\n' >"$TRANSCRIPT"
+run_wired_stdout "$FIX" "$CODEX_SC_CMD" "$(printf '{"hook_event_name":"PreToolUse","session_id":"codex","transcript_path":"%s"}' "$TRANSCRIPT")"
+echo "$OUT" | grep -q 'context-checkpoint' \
+  && ok "Codex context-checkpoint warns at 900k from sub" \
+  || bad "Codex context-checkpoint rc=$RC out=$OUT"
 
 run_wired_stdout "$FIX" "$CODEX_PL_CMD" '{}'
 [ "$RC" -eq 0 ] && ok "Codex post-lint empty input from sub" \

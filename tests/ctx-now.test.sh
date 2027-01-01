@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW HOOK_PROFILE CLAUDE_CONFIG_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+unset CONTEXT_CHECKPOINT_SOFT CONTEXT_CHECKPOINT_HARD CONTEXT_CHECKPOINT_RESET CONTEXT_CHECKPOINT_STATE_DIR HOOK_PROFILE CLAUDE_CONFIG_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE="${NODE:-node}"
 CTX_NOW="$REPO_ROOT/scripts/ctx-now.mjs"
-HOOK="$REPO_ROOT/.claude/hooks/suggest-compact.mjs"
+HOOK="$REPO_ROOT/.claude/hooks/context-checkpoint.mjs"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/isolated-home"
@@ -69,14 +69,17 @@ write_transcript() {
 }
 
 band_from_hook() {
-  if echo "$OUT" | grep -q 'band 2 of 2'; then echo 2
-  elif echo "$OUT" | grep -q 'band 1 of 2'; then echo 1
+  if echo "$OUT" | grep -q '2 段目'; then echo 2
+  elif echo "$OUT" | grep -q '1 段目'; then echo 1
   else echo 0
   fi
 }
 
 run_hook_transcript() {
-  OUT="$(printf '{"transcript_path":"%s"}' "$1" | HOOK_PROFILE=strict "$NODE" "$HOOK" 2>/dev/null)"
+  local state
+  state="$(mktemp -d "$TMP/state.XXXXXX")"
+  OUT="$(printf '{"hook_event_name":"PreToolUse","session_id":"parity","transcript_path":"%s"}' "$1" \
+    | HOOK_PROFILE=strict CONTEXT_CHECKPOINT_STATE_DIR="$state" "$NODE" "$HOOK" 2>/dev/null)"
   RC=$?
 }
 
@@ -119,11 +122,11 @@ run_ctx "$(wt_paths "$REPO" | head -1)"
 [ "$RC" -eq 0 ] && [ "$OUT" = "ctx-now: 0 live session(s), thresholds 200000 / 280000" ] \
   && ok "0 sessions -> header only" || bad "0 sessions out=$OUT"
 
-export SUGGEST_COMPACT_WINDOW=1000000
+export CONTEXT_CHECKPOINT_SOFT=150000 CONTEXT_CHECKPOINT_HARD=170000
 run_ctx "$(wt_paths "$REPO" | head -1)"
-[ "$RC" -eq 0 ] && [ "$OUT" = "ctx-now: 0 live session(s), thresholds 700000 / 850000" ] \
-  && ok "0 sessions window thresholds" || bad "0 sessions window out=$OUT"
-unset SUGGEST_COMPACT_WINDOW
+[ "$RC" -eq 0 ] && [ "$OUT" = "ctx-now: 0 live session(s), thresholds 150000 / 170000" ] \
+  && ok "0 sessions overridden thresholds" || bad "0 sessions overridden out=$OUT"
+unset CONTEXT_CHECKPOINT_SOFT CONTEXT_CHECKPOINT_HARD
 
 rm -rf "$CLAUDE_CONFIG_DIR/sessions"
 run_ctx "$REPO"
@@ -415,30 +418,30 @@ run_ctx "$ROOT13"
 echo "$OUT" | grep -q '250000 band=1' && ok "900KB tail still finds usage" || bad "big tail out=$OUT"
 
 echo "hook parity"
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
 parity_case "default 199999" "usage_line 0 199999 0" 0
 parity_case "default 200000" "usage_line 0 200000 0" 1
 parity_case "default 279999" "usage_line 0 279999 0" 1
 parity_case "default 280000" "usage_line 0 280000 0" 2
 
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2
-export SUGGEST_COMPACT_WINDOW=1000000
-parity_case "win 699999" "usage_line 0 699999 0" 0
-parity_case "win 700000" "usage_line 0 700000 0" 1
-parity_case "win 849999" "usage_line 0 849999 0" 1
-parity_case "win 850000" "usage_line 0 850000 0" 2
-unset SUGGEST_COMPACT_WINDOW SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2
-export SUGGEST_COMPACT_THRESHOLD=100000
-parity_case "th 139999" "usage_line 0 139999 0" 1
-parity_case "th 140000" "usage_line 0 140000 0" 2
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_WINDOW
-export SUGGEST_COMPACT_THRESHOLD_2=150000
-parity_case "t2 low 279999" "usage_line 0 279999 0" 1
-parity_case "t2 low 280000" "usage_line 0 280000 0" 2
-unset SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW SUGGEST_COMPACT_THRESHOLD
-export SUGGEST_COMPACT_THRESHOLD_2=250000
-parity_case "t2 250000" "usage_line 0 250000 0" 2
-unset SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW SUGGEST_COMPACT_THRESHOLD
+export CONTEXT_CHECKPOINT_SOFT=100000
+parity_case "soft 99999" "usage_line 0 99999 0" 0
+parity_case "soft 100000" "usage_line 0 100000 0" 1
+parity_case "soft alone 279999" "usage_line 0 279999 0" 1
+parity_case "soft alone 280000" "usage_line 0 280000 0" 2
+export CONTEXT_CHECKPOINT_SOFT=300001
+parity_case "soft above hard 420000" "usage_line 0 420000 0" 1
+parity_case "soft above hard 420001" "usage_line 0 420001 0" 2
+unset CONTEXT_CHECKPOINT_SOFT
+export CONTEXT_CHECKPOINT_HARD=150000
+parity_case "hard below soft 279999" "usage_line 0 279999 0" 1
+parity_case "hard below soft 280000" "usage_line 0 280000 0" 2
+export CONTEXT_CHECKPOINT_HARD=250000
+parity_case "hard 249999" "usage_line 0 249999 0" 1
+parity_case "hard 250000" "usage_line 0 250000 0" 2
+export CONTEXT_CHECKPOINT_SOFT=abc CONTEXT_CHECKPOINT_HARD=abc
+parity_case "broken 200000" "usage_line 0 200000 0" 1
+parity_case "broken 280000" "usage_line 0 280000 0" 2
+unset CONTEXT_CHECKPOINT_SOFT CONTEXT_CHECKPOINT_HARD
 
 parity_case "iters top450 last225" \
   "usage_line_iters 450000 0 0 '[{\"type\":\"message\",\"input_tokens\":0,\"cache_read_input_tokens\":225000,\"cache_creation_input_tokens\":0},{\"type\":\"advisor_message\",\"input_tokens\":300000,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}]'" \
@@ -689,21 +692,13 @@ name_sanitize_case "namenel1111111111111111111111111" '"a\u0085b"'
 name_sanitize_case "namebidi1111111111111111111111111" '"a\u202eb"'
 name_sanitize_case "namelis111111111111111111111111111" '"a\u2066b"'
 
-export SUGGEST_COMPACT_WINDOW=333333
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2
+export CONTEXT_CHECKPOINT_SOFT=100001 CONTEXT_CHECKPOINT_HARD=100000
 FIX_TH="$TMP/fix-thresh"
 setup_repo_fixture "$FIX_TH"
 run_ctx "$(wt_paths "$REPO" | head -1)"
-echo "$OUT" | head -1 | grep -qxF 'ctx-now: 0 live session(s), thresholds 233333 / 283333' \
-  && ok "window 333333 thresholds" || bad "window thresh out=$OUT"
-unset SUGGEST_COMPACT_WINDOW
-export SUGGEST_COMPACT_THRESHOLD=100001
-FIX_TH2="$TMP/fix-thresh2"
-setup_repo_fixture "$FIX_TH2"
-run_ctx "$(wt_paths "$REPO" | head -1)"
 echo "$OUT" | head -1 | grep -qxF 'ctx-now: 0 live session(s), thresholds 100001 / 140001' \
-  && ok "threshold 100001" || bad "threshold out=$OUT"
-unset SUGGEST_COMPACT_THRESHOLD SUGGEST_COMPACT_THRESHOLD_2 SUGGEST_COMPACT_WINDOW
+  && ok "raised second threshold is rounded down" || bad "threshold out=$OUT"
+unset CONTEXT_CHECKPOINT_SOFT CONTEXT_CHECKPOINT_HARD
 
 FIX_MB="$TMP/fix-3mb"
 setup_repo_fixture "$FIX_MB"
