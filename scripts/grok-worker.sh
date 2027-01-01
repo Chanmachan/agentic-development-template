@@ -4,7 +4,7 @@ set -uo pipefail
 MODEL=composer-2.5
 AUXILIARY_LIMIT=1200
 GUARD_PLACES=(.claude/hooks .codex/hooks .cursor/hooks scripts/lib scripts/check.sh scripts/grok-worker.sh)
-HOOK_FILES=(protect-config.sh git-guard.sh stop-check.sh)
+HOOK_FILES=(protect-config.sh git-guard.sh protect-shell.sh stop-check.sh)
 LOCAL_CONFIG=(.claude/settings.local.json .grok CLAUDE.local.md .envrc)
 SECRET_FORMS=(
   .env '.env.*' .aws/credentials '.aws/credentials.*' '.ssh/id_*'
@@ -225,6 +225,8 @@ elif any(ours("pre_tool_use"; "protect-config.sh")[]; covers(["Write", "Edit", "
 then "protect-config.sh is not wired to Write, Edit and Delete"
 elif any(ours("pre_tool_use"; "git-guard.sh")[]; covers(["Bash"])) | not
 then "git-guard.sh is not wired to Bash"
+elif any(ours("pre_tool_use"; "protect-shell.sh")[]; covers(["Bash"])) | not
+then "protect-shell.sh is not wired to Bash"
 elif ours("stop"; "stop-check.sh") | length == 0
 then "stop-check.sh is not wired to stop"
 else "ok" end
@@ -400,7 +402,7 @@ narrow_environment() {
     [ -n "${!name+set}" ] && allowed+=("$name=${!name}")
   done
   [ -z "${XDG_CONFIG_HOME:-}" ] || allowed+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
-  exec env -i ${allowed[@]+"${allowed[@]}"} GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 HOOK_PROFILE=standard \
+  exec env -i ${allowed[@]+"${allowed[@]}"} GROK_FOLDER_TRUST=0 GROK_DISABLE_AUTOUPDATER=1 HOOK_PROFILE=standard GUARD_ASK=never \
     GROK_WORKER_NARROWED="$$" "$BASH" "${BASH_SOURCE[0]}" "$@"
 }
 

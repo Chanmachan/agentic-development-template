@@ -38,6 +38,11 @@
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/git-guard.sh\"",
             "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/protect-shell.sh\"",
+            "onFailure": "block"
           }
         ]
       }
