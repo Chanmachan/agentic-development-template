@@ -39,6 +39,7 @@ description: Use when reviewing a pull request, a diff, or a set of staged chang
 - 振る舞いの変更にテストが追加されているか
 - テストが「期待する理由で」失敗・成功するように書かれているか
 - mock が過剰でないか (実装の詳細に依存していないか)
+- 証拠 (`.evidence/<id>/index.md` と log) が、対象の commit で、変えた振る舞いを本当に動かしているか。見つからなければ「証拠は見ていない」と書く
 
 ### 3. Security
 

@@ -10,6 +10,7 @@
 - `tasks/<id>-brief-<n>.md` — one worker brief (`<n>` = 1, 2, …), written after approval: line numbers, functions, tests.
 - Notes and briefs are not in the registry; find them by name. A child slice that shares the parent's todo also shares the parent's notes, and names its briefs with its own `id`.
 - `tasks/done/<id>.md` — self-contained record once MERGED (概要 / branch / commits / PR / 検証結果).
+- `tasks/evidence/<id>/` — evidence recorded by `scripts/verify.sh` (`index.md`, full logs, attachments), shared by all worktrees. Never edit it by hand; `.evidence/<id>/` in a worktree is a copy for reviewers.
 - `tasks/reference/` — conventions, check scripts. Not tasks, not in the registry.
 - `tasks/backlog.md` — out-of-scope gaps, one `- [ ]` line each with its source (file:line or PR comment). Log them, don't drop them; fix one now only if it belongs in the current change. Read-only agents report gaps and the orchestrator or implementer records them.
 

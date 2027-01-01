@@ -48,6 +48,8 @@ assert_ignored "sub/dir/.env.production"
 assert_not_ignored ".env.example"
 assert_ignored ".envrc"
 assert_ignored "tasks/x.md"
+assert_ignored ".evidence/x/index.md"
+assert_not_ignored "docs/evidence.md"
 assert_ignored "CLAUDE.local.md"
 assert_not_ignored "src/app.ts"
 
