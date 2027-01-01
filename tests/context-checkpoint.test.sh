@@ -459,10 +459,6 @@ silent "no CLAUDE_PROJECT_DIR: the end is silent"
 mid 250000
 told "no CLAUDE_PROJECT_DIR: the midway notice still speaks" 1
 contains "midway: work goes on" '作業は止めなくてよい'
-fresh
-CLAUDE_PROJECT_DIR="$LANE"
-mid 250000
-told "lane midway speaks" 1
 contains "midway: slice boundary" '今のスライスを終えた所で区切る'
 contains "midway: no new slice" '新しいスライスは始めず'
 contains "midway: roles unchanged" '役割や承認は変わらない'

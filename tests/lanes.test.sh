@@ -56,6 +56,9 @@ case "$1" in
       wait
       exit 0
     fi
+    if [ "${ORCA_PS_MODE:-}" = slow ]; then
+      sleep 1
+    fi
     if [ -n "${ORCA_PS_JSON:-}" ]; then
       printf '%s' "$ORCA_PS_JSON"
       exit 0
@@ -756,12 +759,13 @@ assert_line_contains "dup id first row" "$FIX/wt-head" task=dup-id status=review
 FIX="$TMP/fix-orc0-timeout"
 init_repo "$FIX"
 export LANES_ORCA_TIMEOUT=0
+export ORCA_PS_MODE=slow
 export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
 export ORCA_PS_JSON='{"result":{"worktrees":[]}}'
 run_lanes "$MAIN" "$BIN" "orca timeout zero default"
 assert_rc0_silent "orca timeout zero silent"
 echo "$OUT" | grep -q 'orca: ok' && ok "orca timeout zero uses default" || bad "timeout zero: $OUT"
-unset LANES_ORCA_TIMEOUT ORCA_STATUS_JSON ORCA_PS_JSON
+unset LANES_ORCA_TIMEOUT ORCA_PS_MODE ORCA_STATUS_JSON ORCA_PS_JSON
 
 echo "field spoof and bidi"
 
@@ -771,7 +775,7 @@ git -c user.name=t -c user.email=t@t -C "$REPO" worktree add -q "$FIX/wt-spoof" 
 python3 - "$REPO/tasks/tasks.jsonl" <<'PY'
 import json, sys
 obj = {
-    "id": "t1 status=done branch=main",
+    "id": "t1 status=done, branch=main [main]",
     "status": "planned",
     "branch": "feature/spoof",
     "pr": None,
@@ -779,7 +783,33 @@ obj = {
 open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(obj) + "\n")
 PY
 run_lanes "$MAIN" "$BIN" "registry spoof id"
-assert_line_contains "spoof id escaped" "$FIX/wt-spoof" "task=t1_status_done_branch_main"
+assert_line_contains "spoof id escaped" "$FIX/wt-spoof" "task=t1_status_done_branch_main_main_ status=planned"
+assert_line_lacks "spoof id no bracket main" "$FIX/wt-spoof" "[main]"
+
+FIX="$TMP/fix-orca-deep-status"
+init_repo "$FIX"
+python3 - "$TMP/orca-deep-status.txt" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("[" * 50000)
+PY
+export ORCA_STATUS_JSON="$(cat "$TMP/orca-deep-status.txt")"
+run_lanes "$MAIN" "$BIN" "orca deep status json"
+assert_rc0_silent "orca deep status silent"
+echo "$OUT" | grep -q 'orca: not running' && ok "orca deep status not running" || bad "orca deep status: $OUT"
+unset ORCA_STATUS_JSON
+
+FIX="$TMP/fix-orca-deep-ps"
+init_repo "$FIX"
+python3 - "$TMP/orca-deep-ps.txt" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("[" * 50000)
+PY
+export ORCA_STATUS_JSON='{"result":{"runtime":{"reachable":true}}}'
+export ORCA_PS_JSON="$(cat "$TMP/orca-deep-ps.txt")"
+run_lanes "$MAIN" "$BIN" "orca deep ps json"
+assert_rc0_silent "orca deep ps silent"
+echo "$OUT" | grep -q 'orca: unreadable' && ok "orca deep ps unreadable" || bad "orca deep ps: $OUT"
+unset ORCA_STATUS_JSON ORCA_PS_JSON
 
 FIX="$TMP/fix-bidi"
 init_repo "$FIX"

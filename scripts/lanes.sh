@@ -104,7 +104,7 @@ def parse_registry(path):
                 continue
             try:
                 obj = json.loads(line)
-            except (json.JSONDecodeError, ValueError, RecursionError):
+            except (ValueError, RecursionError):
                 bad += 1
                 continue
             if not isinstance(obj, dict):
@@ -244,26 +244,26 @@ def bind_task(entry, rows, done_dir, is_main):
         if matched is None:
             continue
         if by_name == "done-file" and matched == [None, None]:
-            return "?", "?", "-", field_safe(by_name)
+            return "?", "?", "-", by_name
         if not matched:
             continue
         if len(matched) > 1:
             ids = {r.get("id") for r in matched}
             if len(ids) > 1:
-                return "?", "?", "-", field_safe(by_name)
+                return "?", "?", "-", by_name
         r = matched[0]
         if by_name == "done-file":
             return (
                 fmt_field(r.get("id")),
                 "done",
                 fmt_field(r.get("pr")),
-                field_safe(by_name),
+                by_name,
             )
         return (
             fmt_field(r.get("id")),
             fmt_field(r.get("status")),
             fmt_field(r.get("pr")),
-            field_safe(by_name),
+            by_name,
         )
     return "-", "-", "-", "-"
 
@@ -322,7 +322,7 @@ def load_orca():
         return {}, "not running"
     try:
         status = json.loads(out.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return {}, "not running"
     if not isinstance(status, dict):
         return {}, "not running"
@@ -339,7 +339,7 @@ def load_orca():
         return {}, "unreadable"
     try:
         ps = json.loads(out2.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return {}, "unreadable"
     if not isinstance(ps, dict):
         return {}, "unreadable"
