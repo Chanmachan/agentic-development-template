@@ -57,6 +57,7 @@ description: Use when reviewing a pull request, a diff, or a set of staged chang
 ### 5. ADR / docs
 
 - 設計判断を伴う変更は ADR が更新 / 追加されているか
+- 差分が足す ADR と変えた ADR の行は、`.claude/rules/adr.md` に沿っているか (書き方の指摘は Suggestion まで)
 - `AGENTS.md` の 50 行制限が破られていないか
 
 ## How to deliver feedback

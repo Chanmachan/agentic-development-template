@@ -3,7 +3,7 @@
 ## Source of truth
 - Code, tests, schemas, ADRs, and CI are truth. Prose docs are not.
 - Requirements: `docs/spec.md`
-- Architecture decisions: `docs/adr/`
+- Architecture decisions: `docs/adr/` (how to write: `.claude/rules/adr.md`)
 
 ## Workflow
 - In a fresh worktree, run `bash scripts/sync-local-docs.sh` first: `tasks/` is git-ignored and does not come with the branch (see README "Worktree setup"). Claude Code and Codex do this automatically (ADR 0009); Cursor, and any worktree where `tasks/` is still missing, needs the manual step.
