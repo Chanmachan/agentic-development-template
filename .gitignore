@@ -32,6 +32,7 @@ CLAUDE.local.md
 # matches directories only, so it would miss the symlink).
 # See scripts/sync-local-docs.sh.
 /tasks
+/.evidence
 
 # ── Language-specific (uncomment what you need) ───────────────────────────────
 
