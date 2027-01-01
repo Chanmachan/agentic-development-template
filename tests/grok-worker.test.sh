@@ -1549,7 +1549,8 @@ lane() {
   local name section=
   trap 'kill "$section" 2>/dev/null; exit 143' TERM
   for name in "${SECTIONS[@]}"; do
-    mkdir "$ROOT/$name" 2>/dev/null || continue
+    (set -C; : >"$ROOT/$name.claim") 2>/dev/null || continue
+    mkdir "$ROOT/$name"
     run_section "$name" >"$ROOT/$name.log" 2>&1 &
     section=$!
     wait "$section"
