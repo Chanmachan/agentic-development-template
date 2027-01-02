@@ -22,7 +22,7 @@ bad() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # A throwaway repo on a feature branch, standing in for a sibling worktree.
 GG_WT="$TMP/gg-worktree"
 mkdir -p "$GG_WT"
-git -C "$GG_WT" init -q
+git -C "$GG_WT" init -q -b main
 git -C "$GG_WT" config user.email hooks@test
 git -C "$GG_WT" config user.name hooks
 git -C "$GG_WT" commit -q --allow-empty -m init
@@ -39,7 +39,11 @@ git -C "$GG_MAIN" commit -q --allow-empty -m init
 for repo in "$GG_WT" "$GG_MAIN"; do
   mkdir -p "$repo/tasks/reference"
   echo '# none' >"$repo/tasks/reference/private-names.txt"
+  git init -q --bare "$repo-origin.git"
+  git -C "$repo" remote add origin "$repo-origin.git"
 done
+git -C "$GG_WT" branch feature/main-page
+git -C "$GG_WT" branch domain
 
 guard() { # $1=hook path, $2=command string, $3=cwd (default: a main checkout) -> $RC
   OUT="$(cd "${3:-$GG_MAIN}" && printf '{"tool_input":{"command":%s}}' \
@@ -482,7 +486,10 @@ EOF" "$GG_WT"
   guard_raw '{"tool_input":{"command":"git push origin feature/probe"}}' "$GG_COPY/hooks/x/git-guard.sh"
   { blocked && [[ "$OUT" == *"テンプレートから scripts/check-push.sh を写すよう人間に頼"* ]]; } \
     && ok "push without check-push.sh -> blocked" || bad "push without the check must block, rc=$RC out=$OUT"
-  for command in "git push origin no-such-branch" "git push origin :old" "git commit -m x"; do
+  guard_raw '{"tool_input":{"command":"git push origin no-such-branch"}}' "$GG_COPY/hooks/x/git-guard.sh"
+  { blocked && [[ "$OUT" == *"remote と枝の名前をそのまま書いて"* ]]; } \
+    && ok "without check-push.sh: an unknown branch -> blocked" || bad "an unknown branch must block, rc=$RC out=$OUT"
+  for command in "git push origin :old" "git commit -m x"; do
     guard_raw "$(jq -n --arg command "$command" '{tool_input: {command: $command}}')" "$GG_COPY/hooks/x/git-guard.sh"
     passes && ok "without check-push.sh: $command -> allowed" || bad "$command must pass, rc=$RC out=$OUT"
   done
@@ -577,6 +584,7 @@ PG_CALLS="$PG/calls"
 PG_KEY="AKIA$(printf '%16s' '' | tr ' ' Q)"
 mkdir -p "$PG/bin" "$PG/plain"
 git init -q --bare -b main "$PG/origin.git"
+git init -q --bare -b main "$PG/new.git"
 for repo in main other; do
   git init -q -b main "$PG/$repo"
   git -C "$PG/$repo" config user.email hooks@test
@@ -742,7 +750,6 @@ git push origin HEAD~1:public => origin HEAD~1 public
 git push origin light => origin light light
 git push origin tip feature/main:b => origin tip tip, origin feature/main b
 git push origin :old tip => origin tip tip
-git push origin no-such-branch tip => origin tip tip
 git push plain-name tip => plain-name tip tip
 git push -u origin tip => origin tip tip
 git push --set-upstream origin tip => origin tip tip
@@ -761,6 +768,18 @@ git push origin tip --force => origin tip tip
 git@TAB@push@TAB@origin@TAB@tip => origin tip tip
 git push origin "tip" => origin tip tip
 git --no-pager -c user.name=a push origin tip => origin tip tip
+git --paginate push origin tip => origin tip tip
+git -P push origin tip => origin tip tip
+git --exec-path=/x push origin tip => origin tip tip
+git --bare push origin tip => origin tip tip
+git --no-replace-objects --no-lazy-fetch --no-optional-locks --no-advice push origin tip => origin tip tip
+git --no-literal-pathspecs push origin tip => origin tip tip
+git --literal-pathspecs --icase-pathspecs push origin tip => origin tip tip
+git --glob-pathspecs push origin tip => origin tip tip
+git --noglob-pathspecs push origin tip => origin tip tip
+git --attr-source=HEAD push origin tip => origin tip tip
+git --namespace=x push origin tip => origin tip tip
+git --namespace x push origin tip => origin tip tip
 GIT_SSH_COMMAND=ssh git push origin tip => origin tip tip
 timeout 60 git push origin tip => origin tip tip
 git push origin tip 2>&1 | tail -5 => origin tip tip
@@ -793,6 +812,7 @@ git -C ../other push => origin HEAD feature/other
 CASES
   pg_checks detached "$PG/detached" <<'CASES'
 git push origin HEAD:public => origin HEAD public
+git push origin HEAD => origin HEAD HEAD
 CASES
 
   pg_config branch.feature/main.remote third pg_checks main <<<"git push => third HEAD feature/main"
@@ -818,14 +838,36 @@ git push origin :old :older
 git push "$REMOTE" --delete "$OLD"
 git push "$REMOTE" :old
 echo done && git push origin :old
-git push origin no-such-branch
-git push -f origin no-such-branch:public
+git --no-such-option
+git --no-such-option status
+git --attr-source HEAD log
+git commit -m push
 CASES
   pg_skips "$PG/detached" <<<"git push"
-  pg_skips "$PG/plain" <<<"git push origin tip"
 
   pg_unreadable() { pg_stops "remote と枝の名前をそのまま書いて、push だけを打" "$@"; }
+  pg_unreadable "$PG/plain" <<<"git push origin tip"
   pg_unreadable <<'CASES'
+git push origin no-such-branch
+git push -f origin no-such-branch:public
+git push origin no-such-branch tip
+git push origin tip no-such-branch
+echo done && git push origin no-such-branch
+git --attr-source HEAD push origin tip
+git --attr-source HEAD push
+git --attr-source push push origin tip
+git --attr-source commit push origin tip
+git --no-such-option push origin tip
+git --no-pager --no-such-option -C . push origin tip
+git --attr-source HEAD push --mirror
+GIT_COMMON_DIR=@PG@/other/.git git push origin tip
+GIT_OBJECT_DIRECTORY=x git push origin tip
+GIT_ALTERNATE_OBJECT_DIRECTORIES=x git push origin tip
+env GIT_NAMESPACE=x git push origin tip
+export GIT_COMMON_DIR=@PG@/other/.git; git push origin tip
+export GIT_OBJECT_DIRECTORY=x; git push origin tip
+export GIT_ALTERNATE_OBJECT_DIRECTORIES=x; git push origin tip
+export GIT_NAMESPACE=x && git push origin tip
 git push origin "$BRANCH"
 git push "$REMOTE" tip
 git push origin `git branch --show-current`
@@ -928,9 +970,12 @@ A=$(date) B=$(cd .) && git push origin tip
 for i in 1 2; do git push origin tip; done
 gh pr view 1; git push origin tip
 git push origin tip && git push origin feature/main
-echo done && git push origin no-such-branch
 git push origin :old && git push origin tip
 CASES
+  pg_stops "注釈付きの tag" <<<"git push origin noted"
+  pg_stops "(cd と export は前にあってよい)" <<<"echo done && git push origin tip"
+  pg_guard "git --no-such-option commit --no-verify -m push"
+  ev_check "an unknown option does not hide a commit" ev_stops "--no-verify"
   pg_guard $'git commit -m x\ngit push origin tip'
   ev_check "a commit on the line before the push -> stops" ev_stops "push は分けて打"
   pg_guard $'bash <<EOF\ngit push origin tip\nEOF'
@@ -970,6 +1015,14 @@ ANSWERS
   printf 'echo "note: read this"\necho "private-name abc a.txt:1"\nexit 1\n' >"$PG_CHECK"
   pg_guard "git push origin tip && cd $EV && gh pr create --title t --body b"
   ev_check "a failed check stops before the evidence gate" ev_stops "private-name abc a.txt:1"
+  printf 'echo "$4" >>"%s"\nsleep 6\necho ok\n' "$PG_CALLS" >"$PG_CHECK"
+  rm -f "$PG_CALLS"
+  cp "$EV/$HOOK" "$PG/hook"
+  sed 's/^PUSH_START_LIMIT=300$/PUSH_START_LIMIT=4/' "$PG/hook" >"$EV/$HOOK"
+  pg_guard "git push origin tip feature/main"
+  cp "$PG/hook" "$EV/$HOOK"
+  ev_check "no check is started after the time limit (300 seconds, 4 here)" ev_stops "4 秒を過ぎた"
+  [ "$(cat "$PG_CALLS")" = tip ] && ok "  the first branch was checked in time" || bad "checked: $(cat "$PG_CALLS")"
   cp "$PG/check" "$PG_CHECK"
 
   echo "$HOOK (push check: for real)"
@@ -983,6 +1036,9 @@ ANSWERS
   OUT="$(cd "$PG/main" && printf '{"tool_input":{"command":"cd %s && git push"}}' "$PG_WT" \
     | (cd "$EV" && CDPATH="$PG" HOME="$PG" bash "$HOOK") 2>&1)"; RC=$?; ERR=""
   ev_check "the hook can be started by a relative path" ev_silent
+  OUT="$(cd "$PG/main" && printf '{"tool_input":{"command":"git push origin tip"}}' \
+    | env SECONDS=9999 HOME="$PG" bash "$EV/$HOOK" 2>&1)"; RC=$?; ERR=""
+  ev_check "SECONDS from outside does not count" ev_silent
   echo Examplecorp >"$PG_LIST"
   pg_guard "git push origin tip"
   ev_check "a list without a hit -> passes" ev_silent
@@ -1006,16 +1062,40 @@ ANSWERS
   pg_guard "cd $PG_WT && git push"
   ev_check "a secret -> stops" ev_stops "key.txt:1"
   ev_check "  and is not repeated" pg_quiet
+  git -C "$PG_WT" push -q origin probe
+  pg_guard "git push" "$PG_WT"
+  ev_check "a secret the remote already has -> passes" ev_silent
+  for way in set-url pushurl pushInsteadOf; do
+    case "$way" in
+      set-url) git -C "$PG/main" remote set-url origin "$PG/new.git" ;;
+      pushurl) git -C "$PG/main" config remote.origin.pushurl "$PG/new.git" ;;
+      pushInsteadOf) git -C "$PG/main" config "url.$PG/new.git.pushInsteadOf" "$PG/origin.git" ;;
+    esac
+    pg_guard "git push origin probe" "$PG_WT"
+    ev_check "another place after $way -> stops" ev_stops "key.txt:1"
+    git -C "$PG/main" remote set-url origin "$PG/origin.git"
+    git -C "$PG/main" config --unset-all remote.origin.pushurl
+    git -C "$PG/main" config --unset-all "url.$PG/new.git.pushInsteadOf"
+  done
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$PG/new.git.pushInsteadOf" GIT_CONFIG_VALUE_0="$PG/origin.git" \
+    pg_guard "git push origin probe" "$PG_WT"
+  ev_check "another place from the environment -> stops" ev_stops "key.txt:1"
+  ev_check "  and tells to fetch first" ev_stops "git fetch origin"
+  git -C "$PG_WT" push -q origin --delete probe
   git -C "$PG_WT" checkout -q feature/tree
   git -C "$PG_WT" branch -qD probe
   pg_guard "cd $PG/other && git push origin HEAD"
   ev_check "cd to another repo -> that repo is checked" ev_stops "$PG/other/tasks/reference/private-names.txt"
   rm -rf "${PG:?}/main/tasks"
   git -C "$PG/main" remote set-url origin https://github.com/o/r
+  printf '#!/bin/sh\ncase " $* " in *" --get-url "*) ;; *" ls-remote "*) exit 0 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"$PG/bin/git"
+  chmod +x "$PG/bin/git"
   pg_guard "git push origin tip"
   ev_check "a private GitHub repo without a list -> told" ev_tells "固有名の一覧が無い"
   pg_guard "git push origin tip && cd $EV && gh pr create --title t --body b"
   ev_check "  with the evidence gate, one JSON" ev_tells "固有名の一覧が無い" "証拠が無い"
+  rm "$PG/bin/git"
   git -C "$PG/main" remote set-url origin "$PG/origin.git"
 done
 

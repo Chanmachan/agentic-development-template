@@ -146,6 +146,8 @@ group_value() {
   drop_main "$CONF"; ask "$H"; check "no setting" human "$NO_CONF"
   start; put "$CONF/x" 'pm\n'; save_main; plain_branch
   ask "$H"; check "the setting is a folder" human "$NO_CONF"
+  check "the setting that is shipped is one word" grep -qxE 'human|pm' "$REPO_ROOT/$CONF"
+  check "the setting that is shipped is one line" [ "$(wc -l <"$REPO_ROOT/$CONF")" -eq 1 ]
 }
 
 group_arguments() {
@@ -215,7 +217,10 @@ group_rules() {
   local name
   new_repo
   for name in .claude/x.md .agents/skills/a/b.md .codex/x .cursor/x .github/workflows/x.yml scripts/x.txt \
-    contexts/dev.md AGENTS.md CLAUDE.md src/deep/AGENTS.md src/CLAUDE.md docs/specs/dev-flow.md; do
+    contexts/dev.md AGENTS.md CLAUDE.md src/deep/AGENTS.md src/CLAUDE.md docs/specs/dev-flow.md \
+    .gitignore Makefile GNUmakefile CLAUDE.local.md .grok .grok/x .envrc .mcp.json \
+    src/.gitignore src/Makefile src/GNUmakefile src/deep/CLAUDE.local.md src/.grok src/.grok/x src/.envrc src/.mcp.json \
+    sub/.claude/x.md sub/deep/.agents/x sub/.codex/x sub/.cursor/x; do
     branch_with "$name"; ask "$H"; check "$name" human "$RULE$name"
   done
 }
@@ -227,7 +232,10 @@ group_rules_case() {
     Docs/Specs/Dev-Flow.md scripts/a.template .claude/a.example; do
     branch_with "$name"; ask "$H"; check "$name" human "$RULE$name"
   done
-  for name in .agents .codex .cursor .github contexts; do
+  for name in Sub/.CLAUDE/x makefile src/gnumakefile src/.GitIgnore; do
+    branch_with "$name"; ask "$H"; check "$name" human "$RULE$name"
+  done
+  for name in .agents .codex .cursor .github contexts sub/.claude sub/.agents sub/.codex sub/.cursor; do
     start; put "$name" '../elsewhere' 120000; save
     ask "$H"; check "$name as a link" human "$RULE$name"
   done
@@ -252,7 +260,8 @@ group_lookalikes() {
   new_repo
   for name in src/scripts/a.sh docs/claude-notes.md src/.github/x .claude-x/a .claudex scriptsx/a scripts.md my-scripts/a \
     docs/contexts/a AGENTS.md.txt MYAGENTS.md src/CLAUDE.mdx CLAUDE-md docs/specs/dev-flow.md.txt src/docs/specs/dev-flow.md \
-    docs/specs/other.md; do
+    docs/specs/other.md package.json src/package.json gitignore .gitignore.md Makefile.txt src/Makefile/a my.Makefile GNUmakefile.txt src/GNUmakefile/a myGNUmakefile \
+    CLAUDE.local.mdx .grokx/a src/grok/a .envrc.txt src/my.envrc mcp.json .mcp.jsonc sub/my.claude/a sub/.codexx/a; do
     branch_with "$name"; ask "$H"; check "$name is free" pm
   done
 }

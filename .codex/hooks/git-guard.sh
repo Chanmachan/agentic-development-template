@@ -8,10 +8,10 @@
 #   (c) `git push` that force-updates or deletes `main`, uses --mirror, or
 #       forces anything while `main` is checked out
 #   (d) any other `git push` whose commits scripts/check-push.sh does not pass.
-#       A push it cannot read (variables, URLs, unlisted options) and a push
-#       after another command on the same line block too: this hook runs once,
-#       before the line, so it cannot see commits the line makes. Deletions and
-#       sources that do not exist are not checked.
+#       A push it cannot read (variables, URLs, unlisted options, sources that
+#       are not commits here) and a push after another command on the same line
+#       block too: this hook runs once, before the line, so it cannot see
+#       commits the line makes. Deletions are not checked.
 #
 # Detection is segment-based: scripts/lib/shell-scan.sh splits the command
 # outside quotes and here-documents and finds the command position, and the
@@ -25,7 +25,6 @@
 #
 # Also blocks `gh pr …` bodies that carry a PR_BODY_FORBIDDEN pattern
 # (see .claude/rules/git.md); scans the raw command string and body-file paths.
-# The push check runs after all of these, and its `note: ` lines are passed on.
 # Once everything passes, `gh pr create` goes through scripts/lib/verify-gate.sh
 # (ADR 0017): it blocks a broken `--head` branch; otherwise, even if the gate
 # itself fails, it only adds a message (exit 0 + JSON).
@@ -34,6 +33,7 @@
 # scan) blocks with exit 2; an empty command passes. Outside a git repo the
 # checks on the current branch are skipped.
 set -euo pipefail
+SECONDS=0
 
 DIR="$(dirname "${BASH_SOURCE[0]}")"
 source "$DIR/lib/profile.sh"
@@ -415,8 +415,9 @@ block_force_push() {
 }
 
 PUSH_CHECK="$(unset CDPATH; cd "$LIB_DIR/.." && pwd)/check-push.sh"
-PUSH_UNREADABLE="push する物を読み取れないので、検査できません。remote と枝の名前をそのまま書いて、push だけを打ってください (例: git push origin feature/x)。変数・URL・--all や --tags・GIT_DIR・開けないフォルダへの cd は読めません。"
-PUSH_NOT_ALONE="push の前に別のコマンドがあるので、検査できません。push は分けて打ってください。"
+PUSH_UNREADABLE="push する物を読み取れないので、検査できません。remote と枝の名前をそのまま書いて、push だけを打ってください (例: git push origin feature/x)。変数・URL・--all や --tags・注釈付きの tag・手元に無い名前・GIT_DIR・開けないフォルダへの cd は読めません。"
+PUSH_NOT_ALONE="push の前に別のコマンドがあるので、検査できません。push は分けて打ってください (cd と export は前にあってよい)。"
+PUSH_START_LIMIT=300
 PUSH_STOP=""
 PUSH_NOTES=""
 PUSH_DIRS=()
@@ -430,7 +431,7 @@ has_substitution() {
 }
 
 OPENED_RE='^[[:space:](]*[A-Za-z_][A-Za-z0-9_]*="?(\$\(|`)(.*)$'
-GIT_ENV_RE='GIT_(DIR|WORK_TREE|CONFIG[A-Z0-9_]*)["'\'']?='
+GIT_ENV_RE='GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG[A-Z0-9_]*)["'\'']?='
 OTHER_DIR_RE='[[:space:]](-[A-Za-z]*[CD]|--chdir)'
 surroundings_unreadable() { # $1=segment, $2=the command found in it
   local inner="$1"
@@ -472,7 +473,7 @@ default_remote() { # $1=current branch
 }
 
 plan_refspec() { # $1=refspec, $2=current branch
-  local spec="${1#+}" source name sha
+  local spec="${1#+}" source name sha=""
   source="${spec%:*}"
   name="${spec##*:}"
   if [ "$1" = tag ] || ! is_plain_word "$spec" || [ -z "$source" ] || [ -z "$name" ]; then
@@ -480,8 +481,8 @@ plan_refspec() { # $1=refspec, $2=current branch
     return 0
   fi
   case "$spec" in HEAD | @) name="${2:-HEAD}" ;; esac
-  sha="$(git -C "$git_dir" rev-parse --verify --quiet "$source" 2>/dev/null)" || return 0
-  if [ "$(git -C "$git_dir" cat-file -t "$sha" 2>/dev/null)" != commit ]; then
+  sha="$(git -C "$git_dir" rev-parse --verify --quiet "$source" 2>/dev/null)" || true
+  if [ -z "$sha" ] || [ "$(git -C "$git_dir" cat-file -t "$sha" 2>/dev/null)" != commit ]; then
     unreadable=1
     return 0
   fi
@@ -567,6 +568,8 @@ check_planned_pushes() {
   [ -f "$PUSH_CHECK" ] ||
     block "push 前の検査 scripts/check-push.sh がありません。テンプレートから scripts/check-push.sh を写すよう人間に頼んでください。"
   while [ "$n" -lt "${#PUSH_SHAS[@]}" ]; do
+    [ "$SECONDS" -le "$PUSH_START_LIMIT" ] ||
+      block "push 前の検査を始める前に $PUSH_START_LIMIT 秒を過ぎたので止めました。1 回に push する枝を減らして、やり直してください。"
     rc=0
     answer="$(unset CDPATH; cd "${PUSH_DIRS[n]}" &&
       bash "$PUSH_CHECK" --unpushed "${PUSH_REMOTES[n]}" "${PUSH_SHAS[n]}" "${PUSH_NAMES[n]}" 2>&1 </dev/null)" || rc=$?
@@ -585,7 +588,7 @@ ${answer:-検査が何も言わずに終わりました}"
 
 check_git() {
   local i=1 git_dir="$branch_dir" git_dir_guessed="$branch_dir_guessed" hooks_path_override=0 lefthook_off="$exported_lefthook_off"
-  local push_unreadable="$exported_git_env"
+  local push_unreadable="$exported_git_env" unknown_option=0 word
   while [ "$i" -lt "${#WORDS[@]}" ]; do
     case "${WORDS[i]}" in
       -C)
@@ -606,11 +609,21 @@ check_git() {
       --git-dir|--work-tree) push_unreadable=1; i=$((i + 1)) ;;
       --git-dir=*|--work-tree=*) push_unreadable=1 ;;
       --namespace) i=$((i + 1)) ;;
+      --version | --help | --html-path | --man-path | --info-path | --exec-path | --exec-path=* | --paginate | --no-pager | \
+        --bare | --no-replace-objects | --no-lazy-fetch | --no-optional-locks | --no-advice | --literal-pathspecs | --no-literal-pathspecs | \
+        --glob-pathspecs | --noglob-pathspecs | --icase-pathspecs | --namespace=* | --attr-source=* | --list-cmds=* | \
+        --super-prefix=*) ;;
+      --*) unknown_option=1 ;;
       -*) ;;
       *) break ;;
     esac
     i=$((i + 1))
   done
+  if [ "$unknown_option" -eq 1 ]; then
+    for word in "${WORDS[@]:i}"; do
+      if [ "$word" = push ]; then PUSH_STOP="${PUSH_STOP:-$PUSH_UNREADABLE}"; fi
+    done
+  fi
   if prefix_turns_lefthook_off "$seg" "$stripped"; then lefthook_off=1; fi
   case "${WORDS[i]:-}" in
     commit) check_commit "$((i + 1))" ;;
@@ -654,7 +667,9 @@ check_export() {
     case "$word" in
       LEFTHOOK=0|LEFTHOOK=false) exported_lefthook_off=1 ;;
       LEFTHOOK=*) exported_lefthook_off=0 ;;
-      GIT_DIR=*|GIT_WORK_TREE=*|GIT_CONFIG*=*) exported_git_env=1 ;;
+      GIT_DIR=*|GIT_WORK_TREE=*|GIT_COMMON_DIR=*|GIT_OBJECT_DIRECTORY=*|GIT_ALTERNATE_OBJECT_DIRECTORIES=*|GIT_NAMESPACE=*|GIT_CONFIG*=*)
+        exported_git_env=1
+        ;;
     esac
   done
 }

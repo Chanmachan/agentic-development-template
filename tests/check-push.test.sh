@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -uo pipefail
-unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_DIFF_OPTS
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset CDPATH ${!GIT_@}
+export GIT_CONFIG_NOSYSTEM=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/scripts/check-push.sh"
 RAW_TMP="$(mktemp -d)"
 TMP="$(cd -P "$RAW_TMP" && pwd -P)"
 trap 'rm -rf "${TMP:?}"' EXIT
+export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home"
+mkdir "$HOME"
 REAL_GIT="$(command -v git)"
 REAL_SLEEP="$(command -v sleep)"
+REAL_MKTEMP="$(command -v mktemp)"
 NL=$'\n'
 NAME=Examplecorp
 JA=例示商店
@@ -73,6 +76,10 @@ drop_list() { rm -f "${REPO:?}/${LIST:?}"; }
 run_in() {
   local dir="$1"
   shift
+  STALE=()
+  if [ "${1:-}" = --unpushed ]; then
+    STALE=("手元が古いと、push 先にもうある行も出ます。git fetch ${2:-} の後で、やり直してください")
+  fi
   OUT="$(cd "$dir" && "$BASH" "$SCRIPT" "$@" 2>"$TMP/$GROUP.err" </dev/null)"
   RC=$?
   ERR="$(cat "$TMP/$GROUP.err")"
@@ -92,7 +99,7 @@ passes_with_note() {
 }
 hits() {
   local want
-  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  want="$(printf '%s\n' "$@" ${STALE[@]+"${STALE[@]}"} | LC_ALL=C sort)"
   [ "$RC" -eq 1 ] && [ -z "$ERR" ] && [ "$(printf '%s\n' "$OUT" | LC_ALL=C sort)" = "$want" ] &&
     ! has_ok_line && quiet_about_words
 }
@@ -108,6 +115,12 @@ fake() {
   chmod +x "$BIN/$1"
 }
 unfake() { rm -f "${BIN:?}/${1:?}"; }
+fake_git() { fake git "case \" \$* \" in $1 esac; exec '$REAL_GIT' \"\$@\""; }
+remote_answers() { fake_git "*' --get-url '*) ;; *' ls-remote '*) $1 ;;"; }
+empty_remote() {
+  git init -q --bare "$CASE/$1.git"
+  git -C "$REPO" remote add "$1" "$CASE/$1.git"
+}
 
 group_usage() {
   new_repo
@@ -137,6 +150,8 @@ group_usage() {
     unpushed "$remote"; check "remote $remote has glob characters" cannot
   done
   pr; check "a plain commit passes" passes
+  OUT="$(cd "$REPO" && env SECONDS=9999 "$BASH" "$SCRIPT" HEAD 2>"$TMP/$GROUP.err")"; RC=$?; ERR="$(cat "$TMP/$GROUP.err")"
+  check "SECONDS from outside does not count" passes
   pr feature/x; check "the branch can be given" passes
   push_check "$(git -C "$REPO" rev-parse HEAD)"; check "a full sha works" passes
   mkdir "$CASE/plain"
@@ -160,6 +175,8 @@ group_range() {
   put b.txt 'x\n'; save
   pr; check "the PR form looks at pushed commits too" hits "private-name $first a.txt:1"
   unpushed; check "the unpushed form skips pushed commits" passes
+  unpushed elsewhere; check "an unregistered remote cannot be asked" cannot "push 先が分かりません"
+  empty_remote elsewhere
   unpushed elsewhere
   check "a remote without refs means the whole history" hits "private-name $base src/old.txt:2" "private-name $first a.txt:1"
   git -C "$REPO" worktree add -q "$CASE/tree" -b feature/y
@@ -188,9 +205,11 @@ group_stdin() {
   drop_list
   git -C "$REPO" remote set-url origin https://github.com/o/r
   fake gh 'cat >"$0.in"; echo PRIVATE'
+  remote_answers 'cat >"$0.in"; exit 0'
   PATH="$BIN:$PATH" piped --unpushed origin HEAD feature/x
   check "children do not eat the script" passes_with_note
   check "gh gets no input" [ -f "$BIN/gh.in" -a ! -s "$BIN/gh.in" ]
+  check "git ls-remote gets no input" [ -f "$BIN/git.in" -a ! -s "$BIN/git.in" ]
 }
 
 group_list() {
@@ -204,6 +223,7 @@ group_list() {
   write 'Examplecorp'; pr; check "the last line needs no newline" found
   write '\357\273\277Examplecorp\n'; pr; check "a BOM is ignored" found
   write '\n\n# x\n\nExamplecorp\n'; pr; check "empty lines and comments are skipped" found
+  put a.txt '#Examplecorp\n'; squash
   write '#Examplecorp\n'; pr; check "a comment is not a word" passes
   write '# none\n'; pr; check "only a comment passes" passes
   write ''; pr; check "a 0 byte list" cannot "$REPO/$LIST"
@@ -254,6 +274,11 @@ group_lines() {
   put 'dir/日本 語.txt' "$JA\n"; save
   pr; check "removed lines that look like a header" \
     hits "private-name $first dir/日本 語.txt:6" "private-name $H dir/日本 語.txt:1"
+
+  new_repo
+  put src/old.txt 'x'; save
+  put src/old.txt "$NAME"; save
+  pr; check "replacing a line when neither side ends in a newline" hits "private-name $H src/old.txt:1"
 
   new_repo
   put 'q" b\s.txt' "$NAME\n"
@@ -308,6 +333,18 @@ group_merges() {
   H="$(short HEAD)"
   check "the merge has three parents" [ "$(git -C "$REPO" rev-list --parents -n 1 HEAD | wc -w)" -eq 4 ]
   pr; check "a merge of three parents" hits "private-name $H s1.txt:2"
+
+  new_repo
+  for side in s1 s2; do
+    git -C "$REPO" checkout -q -b "$side" main
+    put "$side.txt" "$NAME\n"; save "$side"
+  done
+  git -C "$REPO" checkout -q feature/x
+  put b.txt 'x\n'; save
+  git -C "$REPO" merge -q --no-edit s1 s2 >/dev/null
+  check "the second merge has three parents" [ "$(git -C "$REPO" rev-list --parents -n 1 HEAD | wc -w)" -eq 4 ]
+  pr; check "lines taken from one of three parents count once" \
+    hits "private-name $(short s1) s1.txt:1" "private-name $(short s2) s2.txt:1"
 }
 
 group_paths() {
@@ -337,6 +374,10 @@ group_paths() {
   new_repo
   put "$(printf 'Example\tcorp.txt')" "$JA\n"; save
   pr; check "dropping controls does not build a word" hits "private-name $H path" "private-name $H (伏せたパス):1"
+
+  new_repo
+  put "$(printf 'AKIA\tQQQQ%s.txt' "$(rep Q 12)")" 'x\n'; save
+  pr; check "a control character does not hide a secret in a path" hits "secret $H path"
 
   new_repo
   put "$(printf 'a\033[31m\302\233b\342\200\256c.txt')" "$NAME\n"; save
@@ -376,8 +417,16 @@ group_config() {
   echo '*.txt diff=odd' >"$REPO/.gitattributes"
   save title; guilty="$H"
   want=("private-name $base src/old.txt:2" "private-name $H src/日本 語.txt:2" "private-name $H bin.dat:1" "private-name $H top.txt:1")
+  empty_remote none
+  git -C "$REPO" update-index --add --cacheinfo 160000 "$other" "$NAME-module"
+  git -C "$REPO" commit -q --amend --no-edit
+  mkdir "$REPO/$NAME-module"
+  guilty="$(short HEAD)"
+  want=("${want[@]/$H/$guilty}" "private-name $guilty path")
+  H="$guilty"
   unpushed none; check "plain settings" hits "${want[@]}"
-  cat >"$CASE/config" <<'END'
+  mkdir "$CASE/home"
+  cat >"$CASE/home/.gitconfig" <<'END'
 [diff]
   external = true
   noprefix = true
@@ -420,9 +469,20 @@ END
   want+=("private-name $H m.txt:1")
   check "the fixture ends in a merge" [ -n "$(git -C "$REPO" rev-parse -q --verify 'HEAD^2')" ]
   (
-    export GIT_CONFIG_GLOBAL="$CASE/config" GIT_EXTERNAL_DIFF=true GIT_DIFF_OPTS=--unified=5
+    export HOME="$CASE/home" XDG_CONFIG_HOME="$CASE/home" GIT_EXTERNAL_DIFF=true GIT_DIFF_OPTS=--unified=5
+    check "the odd settings are in place" [ "$(git -C "$REPO" config diff.submodule)" = log ]
     run_in "$REPO/src" --unpushed none HEAD feature/x
     check "odd settings, from a subfolder" hits "${want[@]}"
+  )
+  (
+    count=0
+    while IFS= read -r -d '' setting; do
+      export "GIT_CONFIG_KEY_$count=${setting%%"$NL"*}" "GIT_CONFIG_VALUE_$count=${setting#*"$NL"}"
+      count=$((count + 1))
+    done < <(git config -f "$CASE/home/.gitconfig" --list -z)
+    export GIT_CONFIG_COUNT="$count"
+    check "the odd settings are in the environment" [ "$(git -C "$REPO" config log.showRoot)" = false ]
+    unpushed none; check "odd settings from the environment" hits "${want[@]}"
   )
   git -C "$REPO" replace "$guilty" "$other"
   unpushed none; check "a replace ref hides nothing" hits "${want[@]}"
@@ -445,7 +505,7 @@ esac"
 
 group_secrets() {
   new_repo
-  local whole=() less=() forms prefix char count i text want=() sk=sk gh=gh
+  local whole=() less=() forms prefix char count i text front want=() sk=sk gh=gh
   forms="AKIA Q 16|ASIA 7 16|${gh}p_ a 36|${gh}o_ B 36|${gh}u_ 1 36|${gh}s_ a 36|${gh}r_ a 36|github_pat_ _ 50
 glpat- - 20|xoxa- 1 10|xoxb- - 10|xoxp- a 10|xoxr- a 10|xoxs- a 10|hooks.slack.com/services/T / 20|AIza _ 35
 $sk-ant- _ 20|$sk-proj- - 20|$sk- a 40|${sk}_live_ a 16|rk_live_ a 16|npm_ a 36"
@@ -473,6 +533,192 @@ $sk-ant- _ 20|$sk-proj- - 20|$sk- a 40|${sk}_live_ a 16|rk_live_ a 16|npm_ a 36"
 
   for text in "${whole[@]}"; do printf 'x%s "%s" z\n' "$text" "$text"; done >"$REPO/all.txt"; squash
   pr; check "a later match on the same line is found" hits "${want[@]/HASH/$H}"
+
+  for front in '\n' '\t' '\r' '%0A' '%3d'; do
+    for text in "${whole[@]}"; do printf 'x%s%s\n' "$front" "$text"; done >"$REPO/all.txt"; squash
+    pr; check "a written $front in front is a boundary" hits "${want[@]/HASH/$H}"
+  done
+  for front in '\a' n '%0' '%g0' '0A'; do
+    for text in "${whole[@]}"; do printf -- '-%s%s\n' "$front" "$text"; done >"$REPO/all.txt"; squash
+    pr; check "a written $front in front is not a boundary" passes
+  done
+}
+
+group_long_lines() {
+  new_repo
+  local form i took many=313 front
+  lines() {
+    for ((i = 3900; i < 3900 + many; i++)); do printf "%${i}s%s%s%300s\n" '' "$1" "$2" ''; done
+    for ((i = 7868; i < 7868 + many; i++)); do printf "%${i}s%s%s%300s\n" '' "$1" "$2" ''; done
+  }
+  all_found() { [ "$RC" -eq 1 ] && [ -z "$ERR" ] && [[ "$OUT" == *"${NL}ほか $((many * 2 - 50)) 件" ]]; }
+  for form in "$(fake_key)" "github_pat_$(rep a 50)" "-----BEGIN ""RSA PRIVATE KEY"; do
+    for front in '' '\n' '%0A'; do
+      lines "$front" "$form" >"$REPO/a.txt"; squash
+      pr; check "${form:0:11} after [$front] at every place around a window edge" all_found
+    done
+    lines x "$form" >"$REPO/a.txt"; squash
+    pr; check "${form:0:11} inside a word around a window edge" passes
+  done
+  put a.txt "-----BEGIN $(rep A 9000) ""PRIVATE KEY-----\n"; squash
+  pr; check "a key name longer than two windows" hits "secret $H a.txt:1"
+  put a.txt "-----BEGIN $(rep A 9000)a ""PRIVATE KEY-----\n"; squash
+  pr; check "a long name with a small letter is not a key" passes
+  awk 'BEGIN { for (i = 0; i < 8000000; i += 17) printf "{\"id\":\"task-1234\"}," }' </dev/null >"$REPO/a.txt"; squash
+  took=$SECONDS
+  pr; took=$((SECONDS - took))
+  check "a line of 8MB passes" passes
+  check "a line of 8MB does not take long (took $took)" [ "$took" -lt 20 ]
+  fake_key >>"$REPO/a.txt"; squash
+  pr; check "a secret at the end of a line of 8MB" hits "secret $H a.txt:1"
+}
+
+group_marks() {
+  new_repo
+  put a.txt 'x\n'
+  save "title$NL$NL"$'\001'"diffs$NL$NAME"
+  check "the fixture keeps the mark" [ "$(git -C "$REPO" log -1 --format=%B | grep -c $'^\001diffs$')" -eq 1 ]
+  pr; check "a message that looks like the start of the diffs" cannot
+  save later
+  pr; check "the same in an older commit" cannot
+  git -C "$REPO" reset -q --hard main
+  put a.txt 'x\n'
+  save "title$NL$NL"$'\001'"$(rep a 40)$NL$NAME"
+  pr; check "a message that looks like another commit" cannot
+  save "title$NL${NL}x"$'\001'"diffs $NAME"
+  git -C "$REPO" reset -q --soft main
+  save "title$NL${NL}x"$'\001'"diffs $NAME"
+  pr; check "the mark inside a line is plain text" hits "private-name $H message"
+}
+
+group_remote() {
+  new_repo
+  local first base old="$CASE/origin.git" way
+  base="$(short main)"
+  put a.txt "$NAME\n"; save; first="$H"
+  git -C "$REPO" push -q origin feature/x
+  unpushed; check "what the remote has is not checked again" passes
+  git init -q --bare "$CASE/new.git"
+  for way in set-url pushurl pushInsteadOf; do
+    case "$way" in
+      set-url) git -C "$REPO" remote set-url origin "$CASE/new.git" ;;
+      pushurl) git -C "$REPO" config remote.origin.pushurl "$CASE/new.git" ;;
+      pushInsteadOf) git -C "$REPO" config "url.$CASE/new.git.pushInsteadOf" "$old" ;;
+    esac
+    unpushed
+    check "the new place after $way has nothing yet" hits "private-name $base src/old.txt:2" "private-name $first a.txt:1"
+    git -C "$REPO" remote set-url origin "$old"
+    git -C "$REPO" config --unset-all remote.origin.pushurl
+    git -C "$REPO" config --unset-all "url.$CASE/new.git.pushInsteadOf"
+  done
+  unpushed; check "back at the old place" passes
+  git -C "$old" update-ref -d refs/heads/feature/x
+  unpushed; check "a branch deleted on the remote is checked again" hits "private-name $first a.txt:1"
+  git -C "$REPO" push -q origin feature/x
+  git -C "$REPO" update-ref -d refs/remotes/origin/feature/x
+  unpushed; check "the remote counts, not the local copy of its branches" passes
+
+  git clone -q "$old" "$CASE/other"
+  git -C "$CASE/other" -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m other
+  git -C "$CASE/other" push -q origin main
+  put b.txt "$JA\n"; save
+  unpushed; check "a commit that is only on the remote is no trouble" hits "private-name $H b.txt:1"
+
+  git -C "$REPO" remote set-url --add --push origin "$old"
+  git -C "$REPO" remote set-url --add --push origin "$CASE/new.git"
+  unpushed; check "two push addresses" cannot "2 つ以上"
+  git -C "$REPO" config --unset-all remote.origin.pushurl
+  git -C "$REPO" config "url.$CASE/new.git.insteadOf" "$old"
+  git -C "$REPO" config remote.origin.pushurl "$CASE/away"
+  git -C "$REPO" config "url.$old.insteadOf" "$CASE/away"
+  unpushed; check "an address that is rewritten twice" cannot insteadOf
+  git -C "$REPO" config --unset-all remote.origin.pushurl
+  git -C "$REPO" config --unset-all "url.$CASE/new.git.insteadOf"
+  git -C "$REPO" remote set-url origin "$CASE/gone.git"
+  unpushed; check "an address that does not answer" cannot "聞けません"
+  git -C "$REPO" remote set-url origin "$old"
+  remote_answers "'$REAL_GIT' \"\$@\"; exit 1"
+  PATH="$BIN:$PATH" unpushed; check "an answer that fails at the end" cannot "聞けません"
+  fake_git "*' cat-file '*) exit 1 ;;"
+  PATH="$BIN:$PATH" unpushed; check "git cat-file fails" cannot
+  awk -v sha="$(git -C "$REPO" rev-parse main)" 'BEGIN { for (i = 0; i < 60000; i++) print sha "\trefs/heads/b" i }' \
+    </dev/null >"$CASE/heads"
+  remote_answers "cat '$CASE/heads'; exit 0"
+  PATH="$BIN:$PATH" unpushed
+  check "a remote with 60000 branches" hits "private-name $first a.txt:1" "private-name $H b.txt:1"
+}
+
+group_partial() {
+  new_repo
+  local old="$CASE/origin.git" before
+  commits() {
+    git -C "$REPO" cat-file --batch-all-objects --batch-check='%(objecttype)' | grep -c commit
+  }
+  git -C "$old" config uploadpack.allowFilter true
+  git -C "$old" config uploadpack.allowAnySHA1InWant true
+  git clone -q "$old" "$CASE/other"
+  git clone -q --filter=blob:none "file://$old" "$CASE/partial"
+  REPO="$CASE/partial"
+  check "the clone is partial" [ "$(git -C "$REPO" config remote.origin.promisor)" = true ]
+  git -C "$REPO" config user.email "fixture@example.com"
+  git -C "$REPO" config user.name "Fixture"
+  mkdir -p "$REPO/tasks/reference"
+  echo "$NAME" >"$REPO/$LIST"
+  put a.txt "$NAME\n"; save
+  git -C "$CASE/other" -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m other
+  git -C "$CASE/other" push -q origin main
+  before="$(commits)"
+  unpushed; check "a partial clone is checked" hits "private-name $(short origin/main) src/old.txt:2" "private-name $H a.txt:1"
+  check "a commit that is only on the remote is not fetched" [ "$before" -eq 2 -a "$(commits)" -eq 2 ]
+  git -C "$REPO" fetch -q origin
+  unpushed; check "after git fetch only the new line is left" hits "private-name $H a.txt:1"
+}
+
+group_environment() {
+  new_repo
+  local other="$REPO/.git" place first
+  fake ssh 'for last; do :; done; echo "${GIT_TERMINAL_PROMPT-unset}" >"$0.prompt"; exec sh -c "$last"'
+  new_repo
+  put a.txt "$NAME\n"; save
+  place="$CASE/origin.git"
+  (
+    export GIT_DIR="$other" GIT_OBJECT_DIRECTORY="$other/objects" GIT_INDEX_FILE=/nowhere GIT_NAMESPACE=x \
+      GIT_COMMON_DIR="$other"
+    H="$H" unpushed; check "git variables from outside" hits "private-name $H a.txt:1"
+  )
+  (
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nowhere
+    unpushed; check "a place from the environment that does not answer" cannot "聞けません"
+  )
+  printf '[url "%s"]\n  insteadOf = gone:x\n' "$place" >"$CASE/global"
+  git -C "$REPO" remote set-url origin gone:x
+  GIT_CONFIG_GLOBAL="$CASE/global" unpushed
+  check "a place that only GIT_CONFIG_GLOBAL can reach" hits "private-name $H a.txt:1"
+  git -C "$REPO" remote set-url origin "$place"
+  first="$H"
+  git -C "$REPO" push -q origin feature/x
+  unpushed; check "the remote has all of it" passes
+  git init -q --bare "$CASE/new.git"
+  (
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$CASE/new.git.pushInsteadOf" GIT_CONFIG_VALUE_0="$place"
+    unpushed
+    check "another place from the environment" hits "private-name $(short main) src/old.txt:2" "private-name $first a.txt:1"
+  )
+  git -C "$REPO" push -q origin --delete feature/x
+  (
+    remote_answers 'env >"$0.env"; exit 0'
+    export GIT_SSH=a GIT_SSH_COMMAND=b GIT_SSH_VARIANT=ssh GIT_SSL_NO_VERIFY=1 GIT_SSL_CAINFO=c GIT_ASKPASS=d \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_TRACE=0 GIT_PROXY_COMMAND=e
+    PATH="$BIN:$PATH" unpushed
+    check "only what decides the place and the way to it is kept" [ "$(grep -o '^GIT_[A-Z_]*' "$BIN/git.env" | sort | tr '\n' ' ')" = \
+      "GIT_ASKPASS GIT_CONFIG_NOSYSTEM GIT_CONFIG_SYSTEM GIT_NO_REPLACE_OBJECTS GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT GIT_SSL_CAINFO GIT_SSL_NO_VERIFY GIT_TERMINAL_PROMPT " ]
+  )
+  git -C "$REPO" remote set-url origin "ssh://git@host.example$place"
+  GIT_SSH_COMMAND="'$TMP/$GROUP 1/bin/ssh'" unpushed
+  check "GIT_SSH_COMMAND is kept" hits "private-name $H a.txt:1"
+  check "git does not ask on the terminal" [ "$(cat "$TMP/$GROUP 1/bin/ssh.prompt")" = 0 ]
+  GIT_SSH="$TMP/$GROUP 1/bin/ssh" unpushed
+  check "GIT_SSH is kept" hits "private-name $H a.txt:1"
 }
 
 group_visibility() {
@@ -480,6 +726,7 @@ group_visibility() {
   local address answer tool
   drop_list
   put a.txt "$NAME\n"; save
+  remote_answers 'cat "$0.heads" 2>/dev/null; exit 0'
   url() { git -C "$REPO" remote set-url origin "$1"; }
   asked() { [ "$(cat "$BIN/gh.args" 2>/dev/null)" = "${1:-}" ]; }
   ask() {
@@ -508,7 +755,12 @@ group_visibility() {
   git -C "$REPO" config --unset-all remote.origin.pushurl
   git -C "$REPO" config remote.origin.pushurl https://gitlab.com/o/r
   ask; check "the push address is the one that counts" asks_human
+  url https://gitlab.com/o/r
+  git -C "$REPO" config remote.origin.pushurl https://github.com/o/push
+  ask; check "only the push address is on GitHub" passes_with_note
+  check "gh is asked about the push address" asked "repo view o/push --json visibility --jq .visibility"
   git -C "$REPO" config --unset-all remote.origin.pushurl
+  url https://github.com/o/r
 
   for answer in PUBLIC INTERNAL private '' 'PRIVATE x' 'PRIVATE\nPUBLIC'; do
     fake gh "printf '$answer\n'"
@@ -519,7 +771,7 @@ group_visibility() {
 
   fake gh 'echo PRIVATE'
   PATH="$BIN:$PATH" pr; check "the PR form needs the list" asks_human
-  git -C "$REPO" update-ref refs/remotes/origin/feature/x HEAD
+  printf '%s\trefs/heads/feature/x\n' "$(git -C "$REPO" rev-parse HEAD)" >"$BIN/git.heads"
   ask; check "private, nothing to push" passes_with_note
   ask origin "x/$(fake_key)"; check "private, a secret in the branch" hits "secret - branch"
   put a.txt "$(fake_key)\n"; save
@@ -532,6 +784,7 @@ group_visibility() {
   drop_list
 
   unfake gh
+  unfake git
   for tool in git awk tr cat mktemp rm sleep sed; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
   PATH="$BIN" unpushed; check "no gh" asks_human
 }
@@ -542,30 +795,102 @@ group_wait() {
   drop_list
   put a.txt 'x\n'; save
   git -C "$REPO" remote set-url origin https://github.com/o/r
-  all_gone() {
-    local p gone=0
-    "$REAL_SLEEP" 0.3
-    for p in $(cat "$CASE/pids"); do if kill -0 "$p" 2>/dev/null; then gone=1; kill "$p"; fi; done
-    return "$gone"
-  }
-  fake sleep "echo \$\$ >>'$CASE/pids'; exec '$REAL_SLEEP' \"\$@\""
+  remote_answers 'exit 0'
+  watch_processes
   fake gh "'$REAL_SLEEP' 60 & echo \$! >>'$CASE/pids'; '$REAL_SLEEP' 0.5; echo PRIVATE"
+  PATH="$BIN:$PATH" unpushed; check "a first run leaves no process" all_gone
+  : >"$CASE/pids"
   start=$SECONDS
   PATH="$BIN:$PATH" unpushed
   took=$((SECONDS - start))
   check "a quick answer" passes_with_note
   check "both processes of a quick answer are known" [ "$(wc -l <"$CASE/pids")" -eq 2 ]
   check "a quick answer leaves no process" all_gone
+  check "a quick answer leaves no file" no_files
   : >"$CASE/pids"
   fake gh "echo \$\$ >>'$CASE/pids'; echo PRIVATE; '$REAL_SLEEP' 60 & echo \$! >>'$CASE/pids'; wait"
-  check "a quick answer is not held until the cut" [ "$took" -lt 7 ]
+  check "a quick answer is not held until the cut (took $took)" [ "$took" -lt 7 ]
   start=$SECONDS
   PATH="$BIN:$PATH" unpushed
   took=$((SECONDS - start))
   check "no answer" asks_human "10 秒"
-  check "the wait is about 10 seconds (took $took)" [ "$took" -ge 9 -a "$took" -le 14 ]
+  check "the wait is set to 10 seconds" grep -qx 10 "$CASE/sleeps"
+  check "the wait is about 10 seconds (took $took)" [ "$took" -ge 9 -a "$took" -le 30 ]
   check "the three processes of the cut are known" [ "$(wc -l <"$CASE/pids")" -eq 3 ]
   check "the cut leaves no process" all_gone
+  check "the cut leaves no file" no_files
+}
+
+watch_processes() {
+  : >"$CASE/pids"
+  : >"$CASE/sleeps"
+  mkdir "$CASE/files"
+  fake mktemp "exec '$REAL_MKTEMP' '$CASE/files/XXXXXX'"
+  fake sleep "echo \"\$1\" >>'$CASE/sleeps'
+[ \"\$1\" != '${1:-10}' ] || echo \$\$ >>'$CASE/pids'
+exec '$REAL_SLEEP' \"\$@\""
+}
+all_gone() {
+  local p gone=0
+  "$REAL_SLEEP" 0.3
+  for p in $(cat "$CASE/pids"); do if kill -0 "$p" 2>/dev/null; then gone=1; kill "$p"; fi; done
+  return "$gone"
+}
+no_files() { [ -d "$CASE/files" ] && [ -z "$(ls -A "$CASE/files")" ]; }
+
+HANGS="'$REAL_SLEEP' 60 & echo \$! >>"
+group_cuts() {
+  local command limit
+  for command in ls-remote cat-file rev-list log; do
+    new_repo
+    put a.txt 'x\n'; save
+    watch_processes none
+    fake sleep "echo \"\$1\" >>'$CASE/sleeps'; echo \$\$ >>'$CASE/pids'; exec '$REAL_SLEEP' 1"
+    fake_git "*' --get-url '*) ;; *' $command '*) echo \$\$ >>'$CASE/pids'; $HANGS'$CASE/pids'; wait ;;"
+    PATH="$BIN:$PATH" unpushed
+    limit="$(tail -n 1 "$CASE/sleeps")"
+    if [ "$command" = ls-remote ]; then
+      check "git $command does not end" cannot "30 秒"
+      check "git $command has 30 seconds" [ "$limit" -eq 30 ]
+    else
+      check "git $command does not end" cannot "240 秒"
+      check "git $command has what is left of 240 seconds ($limit)" [ "$limit" -ge 200 -a "$limit" -le 240 ]
+    fi
+    check "the cut of git $command leaves no process" all_gone
+    check "the cut of git $command leaves no file" no_files
+  done
+}
+
+group_stopped() {
+  local command job tries
+  for command in gh ls-remote cat-file rev-list log; do
+    new_repo
+    put a.txt 'x\n'; save
+    watch_processes none
+    fake sleep "echo \$\$ >>'$CASE/pids'; exec '$REAL_SLEEP' \"\$@\""
+    if [ "$command" = gh ]; then
+      drop_list
+      git -C "$REPO" remote set-url origin https://github.com/o/r
+      fake gh "$HANGS'$CASE/hung'; wait"
+    else
+      fake_git "*' --get-url '*) ;; *' $command '*) $HANGS'$CASE/hung'; wait ;;"
+    fi
+    (cd "$REPO" && PATH="$BIN:$PATH" exec "$BASH" "$SCRIPT" --unpushed origin HEAD x >/dev/null 2>&1 </dev/null) &
+    job=$!
+    for ((tries = 0; tries < 200; tries++)); do
+      [ ! -s "$CASE/hung" ] || break
+      "$REAL_SLEEP" 0.1
+    done
+    check "$command hangs" [ -s "$CASE/hung" ]
+    "$REAL_SLEEP" 0.5
+    cat "$CASE/hung" >>"$CASE/pids"
+    kill -TERM "$job"
+    wait "$job"
+    RC=$?
+    check "TERM during $command ends the check" [ "$RC" -eq 2 ]
+    check "TERM during $command leaves no process" all_gone
+    check "TERM during $command leaves no file" no_files
+  done
 }
 
 group_failures() {
@@ -614,7 +939,8 @@ group_limit() {
   pr; check "the rest is only counted" hits "${want[@]/HASH/$H}" "ほか 3 件"
 }
 
-GROUPS_TO_RUN=(usage range stdin list lines merges paths texts config signature secrets visibility wait failures limit)
+GROUPS_TO_RUN=(usage range stdin list lines merges paths texts config signature secrets long_lines marks remote partial
+  environment visibility wait cuts stopped failures limit)
 make_template
 for name in "${GROUPS_TO_RUN[@]}"; do
   (

@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 set -uo pipefail
-unset CDPATH GIT_DIFF_OPTS GIT_EXTERNAL_DIFF
-export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1
+SECONDS=0
+for name in CDPATH ${!GIT_@}; do
+  case "$name" in GIT_SSH* | GIT_SSL_* | GIT_ASKPASS | GIT_CONFIG*) ;; *) unset "$name" ;; esac
+done
+export LC_ALL=C GH_HOST=github.com GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 
 NL=$'\n'
+TIME_LIMIT=240
 NAMES=""
 LIST=""
 HAS_LIST=0
-RANGE=()
+UNPUSHED=0
+ADDRESS=""
+ANSWER=""
+RANGE=""
+COUNT=0
 
 without_controls() {
   printf '%s' "$1" | tr -d '\000-\037\177' |
@@ -62,20 +70,22 @@ resolve_commit() {
 }
 
 find_repo() {
-  local address form='^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)$'
-  address="$(git remote get-url --push --all "$1" 2>/dev/null)" && [[ "$address" =~ $form ]] || return 1
+  local form='^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)$'
+  [[ "$ADDRESS" =~ $form ]] || return 1
   printf '%s\n' "${BASH_REMATCH[2]%.git}"
 }
 
-ask_visibility() {
-  local answer job watcher rc=0
-  VISIBILITY=""
+run_limited() {
+  local limit="$1" left=$((TIME_LIMIT - SECONDS)) answer job watcher rc=0
+  shift
+  [ "$limit" -lt "$left" ] || limit="$left"
+  ANSWER=""
   answer="$(mktemp)" || return 1
   {
     set -m
-    GH_HOST=github.com gh repo view "$1" --json visibility --jq .visibility >"$answer" 2>/dev/null </dev/null &
+    "$@" >"$answer" 2>/dev/null </dev/null &
     job=$!
-    (sleep 10; kill -KILL -- "-$job") >/dev/null 2>&1 </dev/null &
+    (sleep "$limit"; kill -KILL -- "-$job") >/dev/null 2>&1 </dev/null &
     watcher=$!
     set +m
     trap 'kill -KILL -- "-$job" "-$watcher"; rm -f "${answer:?}"; exit 2' HUP INT TERM
@@ -84,23 +94,48 @@ ask_visibility() {
     wait "$watcher"
     trap - HUP INT TERM
   } 2>/dev/null
-  VISIBILITY="$(cat "$answer")" || rc=1
+  ANSWER="$(cat "$answer")" || rc=1
   rm -f "${answer:?}"
+  if [ "$rc" -eq 137 ] && [ "$limit" -eq "$left" ]; then
+    stop "始めてから $TIME_LIMIT 秒たったので打ち切りました。push する commit を減らすか、人間に相談してください"
+  fi
   return "$rc"
 }
 
 require_private() {
   local repo rc=0
-  repo="$(find_repo "$1")" || stop_without_list "push 先が非公開の GitHub の repo か分かりません。"
-  ask_visibility "$repo" || rc=$?
+  repo="$(find_repo)" || stop_without_list "push 先が非公開の GitHub の repo か分かりません。"
+  run_limited 10 gh repo view "$repo" --json visibility --jq .visibility || rc=$?
   [ "$rc" -ne 137 ] || stop_without_list "push 先が非公開かを gh に聞きましたが、10 秒で打ち切りました。"
   [ "$rc" -eq 0 ] || stop_without_list "push 先が非公開かを gh で確かめられません (gh auth status で確かめてください)。"
-  [ "$VISIBILITY" = PRIVATE ] || stop_without_list "push 先は非公開ではありません。"
+  [ "$ANSWER" = PRIVATE ] || stop_without_list "push 先は非公開ではありません。"
+}
+
+ask_remote() {
+  local rc=0
+  case "$ADDRESS" in
+    '') stop "push 先が分かりません。git remote -v で、登録した remote の名前か確かめてください" ;;
+    *"$NL"*) stop "push 先が 2 つ以上あります。宛先が 1 つの remote を登録して、そこへ push してください" ;;
+  esac
+  [ "$(git ls-remote --get-url -- "$ADDRESS" 2>/dev/null)" = "$ADDRESS" ] ||
+    stop "push 先の URL が git の設定 (insteadOf) で別の宛先に変わるので、push 先に聞けません。設定を直してください"
+  run_limited 30 git ls-remote --heads -- "$ADDRESS" || rc=$?
+  [ "$rc" -ne 137 ] || stop "push 先に今の枝を聞きましたが、30 秒で打ち切りました。つながるか確かめて、やり直してください"
+  [ "$rc" -eq 0 ] || stop "push 先に今の枝を聞けません。宛先と権限を git ls-remote で確かめてください"
+}
+
+list_known_commits() {
+  sed $'s/\t.*//' <<<"$1" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
+    sed -n 's/^\([0-9a-f]*\) commit$/^\1/p'
 }
 
 show_log() {
   git --no-pager -c core.quotePath=false -c log.showRoot=true log \
-    --no-color --no-show-signature --no-notes --no-decorate --encoding=UTF-8 "$@" "${RANGE[@]}" -- 2>/dev/null
+    --no-color --no-show-signature --no-notes --no-decorate --encoding=UTF-8 "$@" --stdin -- <<<"$RANGE" 2>/dev/null
+}
+
+count_commits() {
+  git rev-list --count --stdin -- <<<"$RANGE" 2>/dev/null
 }
 
 show_range() {
@@ -114,30 +149,39 @@ show_range() {
 
 scan() {
   { [ "$COUNT" -eq 0 ] || show_range; } | tr '\000' '\001' | PRIVATE_NAMES="$NAMES" BRANCH="$1" awk '
-    function add_form(prefix, chars, count) {
+    function add_form(prefix, chars, min_length) {
       forms++
       form_prefix[forms] = prefix
       form_chars[forms] = "^[" chars "]+"
-      form_count[forms] = count
+      form_min_length[forms] = min_length
     }
-    function matches_form(text, form,    prefix, start, at, tail) {
+    function is_inside_word(text, at,    from, before) {
+      if (at == 1 || substr(text, at - 1, 1) !~ /[A-Za-z0-9]/) return 0
+      from = at > LOOK_BACK ? at - LOOK_BACK : 1
+      before = substr(text, from, at - from)
+      return before !~ /(\\[ntr]|%[0-9A-Fa-f][0-9A-Fa-f])$/
+    }
+    function matches_form(text, form, first,    prefix, start, at) {
       prefix = form_prefix[form]
       start = 1
       while ((at = index(substr(text, start), prefix)) > 0) {
         at += start - 1
         start = at + length(prefix)
-        if (at > 1 && substr(text, at - 1, 1) ~ /[A-Za-z0-9]/) continue
-        tail = substr(text, start)
-        if (form == KEY) {
-          if (tail ~ /^[A-Z0-9 ]*PRIVATE KEY/) return 1
-        } else if (match(tail, form_chars[form]) && RLENGTH >= form_count[form]) return 1
+        if (at < first || is_inside_word(text, at)) continue
+        if (match(substr(text, start, form_min_length[form]), form_chars[form]) && RLENGTH == form_min_length[form]) return 1
       }
       return 0
     }
-    function has_secret(text,    form) {
+    function has_secret(text,    form, at, first, part) {
       if (text !~ /-----BEGIN |A[KS]IA|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|hooks\.slack|AIza|sk-|[sr]k_live_|npm_/) return 0
-      for (form = 1; form <= forms; form++) if (matches_form(text, form)) return 1
-      return 0
+      if (text ~ /(^|[^A-Za-z0-9]|\\[ntr]|%[0-9A-Fa-f][0-9A-Fa-f])-----BEGIN [A-Z0-9 ]*PRIVATE KEY/) return 1
+      first = 1
+      for (at = 1; ; at += WINDOW - OVERLAP) {
+        part = substr(text, at, WINDOW)
+        for (form = 1; form <= forms; form++) if (matches_form(part, form, first)) return 1
+        if (length(part) < WINDOW) return 0
+        first = LOOK_BACK + 1
+      }
     }
     function has_name(text,    i) {
       if (names == 0) return 0
@@ -212,8 +256,9 @@ scan() {
     }
     BEGIN {
       SHOWN = 50
-      KEY = 1
-      add_form("-----BEGIN ", "A", 0)
+      WINDOW = 4096
+      OVERLAP = 128
+      LOOK_BACK = 3
       add_form("AKIA", "A-Z0-9", 16)
       add_form("ASIA", "A-Z0-9", 16)
       count = split("ghp_ gho_ ghu_ ghs_ ghr_ npm_", prefixes, " ")
@@ -266,6 +311,7 @@ scan() {
       } else if (first != "\\") fail()
       next
     }
+    $0 == "\001diffs" { fail() }
     /^@@ / {
       split($2, old, ",")
       split($3, new, ",")
@@ -309,20 +355,23 @@ scan() {
 }
 
 check() {
-  local report summary hits
-  COUNT="$(git rev-list --count "${RANGE[@]}" -- 2>/dev/null)" && [[ "$COUNT" =~ ^[0-9]+$ ]] ||
+  local report word messages commits finished hits
+  run_limited "$TIME_LIMIT" count_commits && [[ "$ANSWER" =~ ^[0-9]+$ ]] ||
     stop "調べる commit を数えられません。git fsck で repo が壊れていないか確かめてください"
+  COUNT="$ANSWER"
   if [ "$COUNT" -eq 0 ] && [ "$UNPUSHED" -eq 0 ]; then
     stop "origin/main に無い commit が 1 つもありません。渡した sha が合っているか確かめてください"
   fi
-  report="$(scan "$1")" ||
+  run_limited "$TIME_LIMIT" scan "$1" ||
     stop "commit の中身を読む途中で失敗しました。git fsck で repo が壊れていないか確かめてください"
-  summary="${report##*"$NL"}"
-  hits="${summary##* }"
-  [ "${summary% *}" = "end $COUNT $COUNT $((COUNT > 0))" ] && [[ "$hits" =~ ^[0-9]+$ ]] ||
+  report="$ANSWER"
+  read -r word messages commits finished hits <<<"${report##*"$NL"}"
+  [ "$word $messages $commits $finished" = "end $COUNT $COUNT $((COUNT > 0))" ] && [[ "$hits" =~ ^[0-9]+$ ]] ||
     stop "commit の中身を最後まで読めませんでした。git fsck で repo が壊れていないか確かめてください"
   if [ "$hits" -gt 0 ]; then
     printf '%s\n' "${report%"$NL"*}"
+    [ "$UNPUSHED" -eq 0 ] ||
+      printf '手元が古いと、push 先にもうある行も出ます。git fetch %s の後で、やり直してください\n' "$(without_controls "$2")"
     exit 1
   fi
   [ "$HAS_LIST" -eq 1 ] || printf 'note: 固有名の一覧が無いので、秘密だけを調べました (%s)\n' "$(without_controls "$LIST")"
@@ -331,7 +380,6 @@ check() {
 
 main() {
   local word sha base remote="" branch="" rc=0
-  UNPUSHED=0
   if [ "${1:-}" = --unpushed ]; then
     UNPUSHED=1
     shift
@@ -358,15 +406,19 @@ main() {
 
   read_list
   if [ "$UNPUSHED" -eq 1 ]; then
-    [ "$HAS_LIST" -eq 1 ] || require_private "$remote"
-    RANGE=("$sha" --not "--remotes=$remote")
+    ADDRESS="$(git remote get-url --push --all "$remote" 2>/dev/null)" || ADDRESS=""
+    [ "$HAS_LIST" -eq 1 ] || require_private
+    ask_remote
+    run_limited "$TIME_LIMIT" list_known_commits "$ANSWER" ||
+      stop "push 先の枝が手元にあるか調べられません。git fsck で repo が壊れていないか確かめてください"
+    RANGE="$sha$NL$ANSWER"
   else
     [ "$HAS_LIST" -eq 1 ] || stop_without_list ""
     base="$(resolve_commit refs/remotes/origin/main)" ||
       stop "origin/main が手元にありません。git fetch origin で取ってから、やり直してください"
-    RANGE=("$sha" --not "$base")
+    RANGE="$sha$NL^$base"
   fi
-  check "$branch"
+  check "$branch" "$remote"
 }
 
 { main "$@"; exit; } </dev/null

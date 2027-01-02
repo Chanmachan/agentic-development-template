@@ -29,7 +29,7 @@ allowed-tools: Bash, Read, Edit, Write
    - `MERGED`: 前回の途中からの再開。承認者は読まない。手順 2 の残りと手順 3 の merge 行を飛ばし、手順 3 の MERGED の確認から続ける。
    - `CLOSED`: **merge せず停止**して状況を報告する。
    - `OPEN`: 次をすべて満たすこと。1 つでも満たさなければ **merge せず停止**して報告する。
-     - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。承認者(下で読む)が `pm` のときは、代わりに、記録の「承認」に書いた sha と同じこと。
+     - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。承認者(下で読む)が `pm` のときは、ここでは比べず、merge の直前に、記録の「承認」に書いた sha と比べる(下の順 3)。
      - `gh pr checks <pr>` で **CI が全 green** であること。
      - `git fetch origin` の後、`git merge-base --is-ancestor origin/main <full sha>` が **rc 0** であること。0 以外(枝が最新の main を含まない、または commit が手元に無い)は **merge も枝の更新もせず**停止して報告する。
    - `OPEN` のとき、`bash scripts/verify.sh status <full sha>` で証拠を確かめる。rc 0 なら出たパスを報告に書く。rc 0 以外なら、merge の前に「この commit の証拠が無い (または判定できない)」とユーザに知らせて、進めるかを聞く。docs だけの PR (`gh pr checks` で `Checks` が skip) では要らない
@@ -41,7 +41,11 @@ allowed-tools: Bash, Read, Edit, Write
        - 記録に `承認の一覧: 当たらない — <理由>` の行がある。`当たる` か、行が無ければ `human`。
        - 上の `verify.sh status` が rc 0。docs だけの PR では要らない。無ければ、その行のとおり人間に聞く。
        - main のチェックアウトで動かしている(PR の枝の worktree では、この手順書そのものが PR の版になる)。
-     - `pm` で merge する前に、記録の「承認」に 1 行書く: PR 番号、full sha、読み手の理由、`承認の一覧` の行、指名の原文と時刻。書いてから merge する。
+     - `pm` の条件が全部そろったら、次の順で進める。書いてから merge する。
+       1. `gh pr view <pr> --json headRefOid` で今の full sha を見る。上で確かめた full sha と違えば **merge せず停止**して報告する。
+       2. その full sha で、記録の「承認」に 1 行書く: PR 番号、full sha、読み手の理由、`承認の一覧` の行、指名の原文と時刻。
+       3. merge の直前に `headRefOid` を取り直し、記録の「承認」に書いた sha と同じことを見る。違えば **merge せず停止**して報告する。
+       4. 同じなら、書いた sha を `<full sha>` にして手順 3 の merge を実行する。
 
 3. **squash merge**（main の履歴慣習に合わせる）
    - 手順 2 で `state` が `MERGED` だった場合は merge 行を飛ばす。それ以外は `gh pr merge <pr> --squash --match-head-commit <full sha>` を実行する。

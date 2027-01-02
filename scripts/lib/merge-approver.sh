@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 環境から入った関数で判定を変えられないようにする
 POSIXLY_CORRECT=1
 unset -f builtin
 unset -f $(builtin compgen -A function)
@@ -10,7 +11,7 @@ export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1
 NL=$'\n'
 CONF=.claude/merge-approver.conf
 GUARD=scripts/lib/protected.sh
-PM="pm${NL}保護ファイルも決まりのファイルも変わっていません"
+PM_ANSWER="pm${NL}保護ファイルも決まりのファイルも変わっていません"
 
 without_controls() {
   printf '%s' "$1" | tr -d '\000-\037\177' |
@@ -45,10 +46,11 @@ load_guard() {
 is_rule_file() {
   local rc=1
   shopt -s nocasematch
-  case "$1" in
-    .claude | .agents | .codex | .cursor | .github | scripts | contexts | \
-      .claude/* | .agents/* | .codex/* | .cursor/* | .github/* | scripts/* | contexts/* | \
-      AGENTS.md | */AGENTS.md | CLAUDE.md | */CLAUDE.md | docs/specs/dev-flow.md) rc=0 ;;
+  case "/$1" in
+    */.claude | */.agents | */.codex | */.cursor | */.grok | /.github | /scripts | /contexts | \
+      */.claude/* | */.agents/* | */.codex/* | */.cursor/* | */.grok/* | /.github/* | /scripts/* | /contexts/* | \
+      */AGENTS.md | */CLAUDE.md | */CLAUDE.local.md | */.gitignore | */Makefile | */GNUmakefile | */.envrc | */.mcp.json | \
+      /docs/specs/dev-flow.md) rc=0 ;;
   esac
   shopt -u nocasematch
   return "$rc"
@@ -76,26 +78,26 @@ examine_paths() {
 }
 
 judge() {
-  local sha main value result
+  local sha base value result
   [ $# -eq 1 ] || human "引数は <sha> の 1 つだけにしてください"
   sha="$(resolve_commit "$1")" || human "渡した sha は、この repo の commit ではありません"
-  main="$(resolve_commit refs/remotes/origin/main)" || human "origin/main が手元にありません"
-  value="$(read_setting "$main")" || human "origin/main の $CONF を読めません"
+  base="$(resolve_commit refs/remotes/origin/main)" || human "origin/main が手元にありません"
+  value="$(read_setting "$base")" || human "origin/main の $CONF を読めません"
   [ "$value" != human ] || human "設定は human です"
   [ "$value" = pm ] || human "設定の値が pm でも human でもありません"
-  git merge-base "$main" "$sha" >/dev/null 2>&1 || human "origin/main との共通の祖先がありません"
-  load_guard "$main" || human "origin/main の $GUARD を読めません"
+  git merge-base "$base" "$sha" >/dev/null 2>&1 || human "origin/main との共通の祖先がありません"
+  load_guard "$base" || human "origin/main の $GUARD を読めません"
   result="$(git diff --no-renames --name-only -z --no-color --no-ext-diff --no-relative --ignore-submodules=none \
-    -O/dev/null "$main...$sha" -- 2>/dev/null | examine_paths)" || human "変わったファイルを調べられません"
+    -O/dev/null "$base...$sha" -- 2>/dev/null | examine_paths)" || human "変わったファイルを調べられません"
   [ "$result" = clean ] || human "$result"
-  printf '%s\n' "$PM"
+  printf '%s\n' "$PM_ANSWER"
 }
 
 main() {
   local answer
   answer="$(judge "$@")"
   case "$answer" in
-    "$PM" | "human$NL"*) printf '%s\n' "$answer" ;;
+    "$PM_ANSWER" | "human$NL"*) printf '%s\n' "$answer" ;;
     *) printf 'human\n%s\n' "途中で止まったため、確かめられません" ;;
   esac
 }

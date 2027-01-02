@@ -52,6 +52,8 @@ APPROVER_STRINGS=(
   'main のチェックアウトで動かしている'
   '記録の「承認」に 1 行書く: PR 番号、full sha、読み手の理由、`承認の一覧` の行、指名の原文と時刻'
   '書いてから merge する'
+  'ここでは比べず、merge の直前に、記録の「承認」に書いた sha と比べる'
+  'merge の直前に `headRefOid` を取り直し、記録の「承認」に書いた sha と同じことを見る。違えば **merge せず停止**して報告する'
   '承認者は読まない'
   '承認者が `pm` だったことと、記録に書いた行も、ユーザに事後報告する'
 )
@@ -300,23 +302,25 @@ check_approver() {
     ok "$rel does not run the working copy of merge-approver.sh"
   fi
 
-  local fetch_line reader_line record_line squash_line
+  local fetch_line reader_line record_line again_line squash_line
   fetch_line="$(line_no_in_procedure "$path" 'git fetch origin')"
   reader_line="$(line_no_in_procedure "$path" 'git cat-file blob origin/main:scripts/lib/merge-approver\.sh')"
   record_line="$(line_no_in_procedure "$path" '記録の「承認」に 1 行書く')"
+  again_line="$(line_no_in_procedure "$path" 'merge の直前に `headRefOid` を取り直し')"
   squash_line="$(line_no_in_procedure "$path" 'gh pr merge <pr> --squash')"
-  if [ -n "$fetch_line" ] && [ -n "$reader_line" ] && [ -n "$record_line" ] && [ -n "$squash_line" ] &&
+  if [ -n "$fetch_line" ] && [ -n "$reader_line" ] && [ -n "$record_line" ] && [ -n "$again_line" ] && [ -n "$squash_line" ] &&
     [ "$fetch_line" -lt "$reader_line" ] &&
     [ "$reader_line" -lt "$record_line" ] &&
-    [ "$record_line" -lt "$squash_line" ]; then
-    ok "$rel: procedure order fetch < reader < record < merge ($fetch_line<$reader_line<$record_line<$squash_line)"
+    [ "$record_line" -lt "$again_line" ] &&
+    [ "$again_line" -lt "$squash_line" ]; then
+    ok "$rel: procedure order fetch < reader < record < sha again < merge ($fetch_line<$reader_line<$record_line<$again_line<$squash_line)"
   else
-    bad "$rel: procedure order fetch/reader/record/merge violated (fetch=$fetch_line reader=$reader_line record=$record_line merge=$squash_line)"
+    bad "$rel: procedure order fetch/reader/record/sha again/merge violated (fetch=$fetch_line reader=$reader_line record=$record_line again=$again_line merge=$squash_line)"
   fi
 
   local sha_line
   sha_line="$(grep -F '承認依頼に書かれた sha と同じ' <<<"$steps" | head -1)"
-  expect_in "$rel: sha line" "$sha_line" '`pm` のときは、代わりに、記録の「承認」に書いた sha と同じ'
+  expect_in "$rel: sha line" "$sha_line" '`pm` のときは、ここでは比べず'
 
   expect_in "$rel: 前提" "$premise" '承認者は既定で人間'
   expect_in "$rel: 前提" "$premise" '`origin/main` の `.claude/merge-approver.conf`'
