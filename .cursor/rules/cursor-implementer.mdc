@@ -1,11 +1,11 @@
 ---
-description: Cursor Composer の役割 = 承認済みプランの実装担当。計画/承認/レビュー/merge は Claude/Codex 側。
+description: Cursor Composer の役割 = 着手してよいプランの実装担当。計画/承認/レビュー/merge は Claude/Codex 側。
 alwaysApply: true
 ---
 
 # あなたの役割: このリポジトリの「実装担当」
 
-あなた (Cursor Composer) は **実装フェーズ専任**。計画は Claude Code / Codex が書いてユーザ承認済みで、あなたには指示書 `tasks/<id>-brief-<n>.md` が渡される。あなたはそれを実装する。
+あなた (Cursor Composer) は **実装フェーズ専任**。計画は Claude Code / Codex が書いて着手してよい状態で、あなたには指示書 `tasks/<id>-brief-<n>.md` が渡される。あなたはそれを実装する。
 PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残るので、あなたはやらない。
 
 `AGENTS.md`(リポジトリ規約 = source of truth / quality gates / guardrails)は常に有効。
@@ -13,7 +13,7 @@ PM・計画・レビュー対応・merge・archive は Claude/Codex 側に残る
 
 ## 進め方
 
-1. **渡された指示書 `tasks/<id>-brief-<n>.md` を正とする** (無ければ承認済みの `tasks/<id>-todo.md`)。書いてある順に実装する。
+1. **渡された指示書 `tasks/<id>-brief-<n>.md` を正とする** (無ければ着手してよい `tasks/<id>-todo.md`)。書いてある順に実装する。
    そこに無いことを足さない・スコープを広げない。仕様の疑問は勝手に解釈せず、指示書と
    `docs/spec.md` / `docs/adr/` を確認し、それでも不明なら**手を止めて確認を促す**。
 2. **TDD**。振る舞いを変える前に失敗するテストを書く → 最小実装 → リファクタ。

@@ -1,17 +1,18 @@
 ---
-description: merge 承認後の「着地」機械作業を一括化。squash merge → todo を done/ へ archive → tasks.jsonl を done → fetch/prune
+description: merge 承認後 (承認者の設定が pm なら、条件がそろったとき) の「着地」機械作業を一括化。squash merge → todo を done/ へ archive → tasks.jsonl を done → fetch/prune
 argument-hint: "<task-id> [PR番号(省略時は tasks.jsonl から解決)]"
 allowed-tools: Bash, Read, Edit, Write
 ---
 
 # Land Task（タスク着地）
 
-ユーザーが **merge を承認した後**の定型作業（merge と後片付け、todo の archive、台帳更新）を 1 コマンドにまとめる。
+ユーザーが **merge を承認した後**、または承認者の設定が `pm` で条件がそろったときの定型作業（merge と後片付け、todo の archive、台帳更新）を 1 コマンドにまとめる。
 毎回手で叩いていた手順を機械化して、完了処理のミスと手間を減らす。
 
 ## 前提（重要）
-- **merge 承認は人間ゲート**。このコマンドは「ユーザーが merge OK と言った後」にのみ実行する。
-  コマンド自身が承認の代わりにはならない。承認がまだなら実行しない。
+- **承認者は既定で人間**(`human`)。このときは「ユーザーが merge OK と言った後」にのみ実行し、承認がまだなら実行しない。
+- 承認者を `pm`(ユーザが名指しで進行役に決めた AI のセッション。以下 **PM**)に変えるのは、`origin/main` の `.claude/merge-approver.conf`(保護ファイル)。AI は変えない。
+- このコマンド自身は承認の代わりにならない。
 - 動作確認・レビューが終わっていること(`/review-cycle` が clean、`/verify-guide` の手元確認 OK)。
 
 ## 引数
@@ -25,13 +26,26 @@ allowed-tools: Bash, Read, Edit, Write
 
 2. **マージ可否を確認**（安全弁）
    - まず `gh pr view <pr> --json state,baseRefName,headRefName,headRefOid,mergeStateStatus,mergeable` を取る。`baseRefName` が `main` でなければ **merge せず停止**して報告する。`main` なら `state` で分ける。
-   - `MERGED`: 前回の途中からの再開。手順 2 の残りと手順 3 の merge 行を飛ばし、手順 3 の MERGED の確認から続ける。
+   - `MERGED`: 前回の途中からの再開。承認者は読まない。手順 2 の残りと手順 3 の merge 行を飛ばし、手順 3 の MERGED の確認から続ける。
    - `CLOSED`: **merge せず停止**して状況を報告する。
    - `OPEN`: 次をすべて満たすこと。1 つでも満たさなければ **merge せず停止**して報告する。
-     - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。
+     - `headRefOid`(以下 **full sha**) が、承認依頼に書かれた sha と同じこと。承認依頼に sha が無ければ、いまの full sha をユーザに示して確認を取る。承認者(下で読む)が `pm` のときは、ここでは比べず、merge の直前に、記録の「承認」に書いた sha と比べる(下の順 3)。
      - `gh pr checks <pr>` で **CI が全 green** であること。
      - `git fetch origin` の後、`git merge-base --is-ancestor origin/main <full sha>` が **rc 0** であること。0 以外(枝が最新の main を含まない、または commit が手元に無い)は **merge も枝の更新もせず**停止して報告する。
    - `OPEN` のとき、`bash scripts/verify.sh status <full sha>` で証拠を確かめる。rc 0 なら出たパスを報告に書く。rc 0 以外なら、merge の前に「この commit の証拠が無い (または判定できない)」とユーザに知らせて、進めるかを聞く。docs だけの PR (`gh pr checks` で `Checks` が skip) では要らない
+   - `OPEN` のとき、上の `git fetch origin` の後に承認者を読む。`git cat-file blob origin/main:scripts/lib/merge-approver.sh | bash -s -- <full sha>` を実行し、出力の 1 行目が `pm` と完全に一致したときだけ `pm`。空、失敗、読み手が無い、ほかの答えは全部 `human`。終了コードでは判断しない(読み手が無くても 0 になる)。作業フォルダの版は動かさない。
+     - `human`: 人間の承認が要る。上の sha の行のとおりに確かめる。
+     - `pm`: 次をすべて満たすときだけ、人間に聞かずに merge してよい。1 つでも欠けるか、分からなければ `human` と同じに扱う。記録は手順 4 のパス(無ければ todo)。
+       - 自分が PM で、指名された時のユーザの原文と時刻を、この task の記録の「承認」に書ける。推測で書かない。
+       - 自分が、この PR を作ったレーンでも、実装した本人でもない。
+       - 記録に `承認の一覧: 当たらない — <理由>` の行がある。`当たる` か、行が無ければ `human`。
+       - 上の `verify.sh status` が rc 0。docs だけの PR では要らない。無ければ、その行のとおり人間に聞く。
+       - main のチェックアウトで動かしている(PR の枝の worktree では、この手順書そのものが PR の版になる)。
+     - `pm` の条件が全部そろったら、次の順で進める。書いてから merge する。
+       1. `gh pr view <pr> --json headRefOid` で今の full sha を見る。上で確かめた full sha と違えば **merge せず停止**して報告する。
+       2. その full sha で、記録の「承認」に 1 行書く: PR 番号、full sha、読み手の理由、`承認の一覧` の行、指名の原文と時刻。
+       3. merge の直前に `headRefOid` を取り直し、記録の「承認」に書いた sha と同じことを見る。違えば **merge せず停止**して報告する。
+       4. 同じなら、書いた sha を `<full sha>` にして手順 3 の merge を実行する。
 
 3. **squash merge**（main の履歴慣習に合わせる）
    - 手順 2 で `state` が `MERGED` だった場合は merge 行を飛ばす。それ以外は `gh pr merge <pr> --squash --match-head-commit <full sha>` を実行する。
@@ -60,10 +74,10 @@ allowed-tools: Bash, Read, Edit, Write
 6. **ローカル同期**
    - `git fetch --prune origin` で削除済み remote ブランチを掃除し、`origin/main` を最新化。
 
-7. **報告** — merge commit / done パス / 台帳更新内容に加え、消したパスと、残したパス・理由を 1 つにまとめて返す。
+7. **報告** — merge commit / done パス / 台帳更新内容に加え、消したパスと、残したパス・理由を 1 つにまとめて返す。`pm` で merge したときは、承認者が `pm` だったことと、記録に書いた行も、ユーザに事後報告する。
 
 ## 原則
-- **merge 承認が無ければ走らせない**(人間ゲートを飛ばさない)。
+- **`human` では人間の承認、`pm` では手順 2 の条件がそろわなければ merge しない**。迷ったら人間。
 - **CI green を確認してから merge**(UNSTABLE のまま merge しない)。
 - コマンドの出力ではなく `state=MERGED` を真実とする。
 - `git commit`/merge 出力を `tail`/`head` パイプに通さない(SIGPIPE 無言失敗に注意)。

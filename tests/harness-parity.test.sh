@@ -218,6 +218,8 @@ compare_between_markers() {
   local path_b="$3"
   local start_marker="$4"
   local end_marker="$5"
+  local marker_mode="${6:-}"
+  local end_mode="${7:-}"
 
   if [ ! -f "$path_a" ]; then
     bad "$label: $path_a is missing"
@@ -229,24 +231,40 @@ compare_between_markers() {
   fi
 
   local start_a end_a start_b end_b
-  start_a="$(grep -Fxn "$start_marker" "$path_a" | head -1 | cut -d: -f1)"
-  end_a="$(grep -Fxn "$end_marker" "$path_a" | head -1 | cut -d: -f1)"
-  start_b="$(grep -Fxn "$start_marker" "$path_b" | head -1 | cut -d: -f1)"
-  end_b="$(grep -Fxn "$end_marker" "$path_b" | head -1 | cut -d: -f1)"
+  if [ "$marker_mode" = "substring" ]; then
+    start_a="$(grep -n -e "$start_marker" "$path_a" | head -1 | cut -d: -f1)"
+    end_a="$(grep -n -e "$end_marker" "$path_a" | head -1 | cut -d: -f1)"
+    start_b="$(grep -n -e "$start_marker" "$path_b" | head -1 | cut -d: -f1)"
+    end_b="$(grep -n -e "$end_marker" "$path_b" | head -1 | cut -d: -f1)"
+  else
+    start_a="$(grep -Fxn "$start_marker" "$path_a" | head -1 | cut -d: -f1)"
+    end_a="$(grep -Fxn "$end_marker" "$path_a" | head -1 | cut -d: -f1)"
+    start_b="$(grep -Fxn "$start_marker" "$path_b" | head -1 | cut -d: -f1)"
+    end_b="$(grep -Fxn "$end_marker" "$path_b" | head -1 | cut -d: -f1)"
+  fi
 
   if [ -z "$start_a" ] || [ -z "$end_a" ] || [ -z "$start_b" ] || [ -z "$end_b" ]; then
     bad "$label: missing start or end marker (start_a=$start_a end_a=$end_a start_b=$start_b end_b=$end_b)"
     return
   fi
 
-  if [ "$start_a" -ge "$end_a" ] || [ "$start_b" -ge "$end_b" ]; then
+  if [ "$start_a" -gt "$end_a" ] || [ "$start_b" -gt "$end_b" ]; then
     bad "$label: start marker must precede end marker"
     return
   fi
 
+  local end_line_a end_line_b
+  if [ "$end_mode" = "include_end" ]; then
+    end_line_a="$end_a"
+    end_line_b="$end_b"
+  else
+    end_line_a=$((end_a - 1))
+    end_line_b=$((end_b - 1))
+  fi
+
   local block_a block_b
-  block_a="$(sed -n "${start_a},$((end_a - 1))p" "$path_a")"
-  block_b="$(sed -n "${start_b},$((end_b - 1))p" "$path_b")"
+  block_a="$(sed -n "${start_a},${end_line_a}p" "$path_a")"
+  block_b="$(sed -n "${start_b},${end_line_b}p" "$path_b")"
 
   if [ -z "$block_a" ] || [ -z "$block_b" ]; then
     bad "$label: empty range between markers"
@@ -278,7 +296,7 @@ compare_between_markers \
   "$REPO_ROOT/.claude/skills/plan-mode/SKILL.md" \
   "$REPO_ROOT/.agents/skills/plan-mode/SKILL.md" \
   "### 2. 計画と記録を書く" \
-  "### 3. 承認を得る"
+  "### 3. 着手してよいかを決める"
 
 compare_between_markers \
   "planner draft section" \
@@ -286,6 +304,38 @@ compare_between_markers \
   "$REPO_ROOT/.codex/agents/planner.toml" \
   "3. **Draft the plan**" \
   "## Rules"
+
+compare_between_markers \
+  "plan-mode approval list section" \
+  "$REPO_ROOT/.claude/skills/plan-mode/SKILL.md" \
+  "$REPO_ROOT/.agents/skills/plan-mode/SKILL.md" \
+  '- 記録に .承認の一覧: 当たる' \
+  '- 計画への指摘があれば' \
+  substring \
+  include_end
+
+DEV_FLOW_REF="docs/specs/dev-flow.md"
+for dev_flow_doc in \
+  "AGENTS.md" \
+  "CLAUDE.md" \
+  ".claude/rules/tasks.md" \
+  ".claude/rules/model-roles.md" \
+  ".claude/skills/plan-mode/SKILL.md" \
+  ".agents/skills/plan-mode/SKILL.md" \
+  ".claude/skills/orchestration/SKILL.md" \
+  ".cursor/README.md"
+do
+  dev_flow_path="$REPO_ROOT/$dev_flow_doc"
+  if [ ! -f "$dev_flow_path" ]; then
+    bad "$dev_flow_doc: missing — expected reference to $DEV_FLOW_REF"
+    continue
+  fi
+  if grep -Fq "$DEV_FLOW_REF" "$dev_flow_path"; then
+    ok "$dev_flow_doc: references $DEV_FLOW_REF"
+  else
+    bad "$dev_flow_doc: missing reference to $DEV_FLOW_REF"
+  fi
+done
 
 echo
 echo "----------------------------------------"

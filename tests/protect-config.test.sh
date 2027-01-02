@@ -83,6 +83,15 @@ for HOOK in "${HOOKS[@]}"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny evidence script $p" || bad "$p should deny (rc=$RC out=$OUT)"
   done
+  for p in "/repo/scripts/check-push.sh" "/repo/scripts/lib/merge-approver.sh" "/repo/.claude/merge-approver.conf" \
+           "/repo/tasks/reference/private-names.txt"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    { [ "$RC" -eq 2 ] && [[ "$OUT" == *"$p is a protected"* ]]; } && ok "deny push and merge guard $p" || bad "$p should deny (rc=$RC out=$OUT)"
+  done
+  for p in "/repo/tests/check-push.test.sh" "/repo/tests/merge-approver.test.sh" "/repo/tasks/private-names-draft.txt"; do
+    run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
+    [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"
+  done
   for p in "/repo/scripts/smoke-verify.sh" "/repo/verify.sh" "/repo/tests/verify.test.sh" "/repo/tests/verify-gate.test.sh"; do
     run_hook "$HOOK" '{"tool_input":{"file_path":"'"$p"'"}}'
     [ "$RC" -eq 0 ] && ok "allow $p" || bad "$p should allow (rc=$RC out=$OUT)"

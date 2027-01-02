@@ -7,7 +7,7 @@
 - `tasks/tasks.jsonl` — status registry. One JSON object per line, one line per task; `done` lines stay as the ledger.
 - `tasks/<id>-todo.md` — the plan, written for the approver: design, scope, decisions needed, what approval accepts. Aim for about 3,000 characters. No privileged single `todo.md`.
 - `tasks/<id>-notes.md` — the notes, written for whoever resumes: current state, approval quotes with time, findings, review outcomes, what to keep at landing. A task without one keeps all of this in its todo.
-- `tasks/<id>-brief-<n>.md` — one worker brief (`<n>` = 1, 2, …), written after approval: line numbers, functions, tests.
+- `tasks/<id>-brief-<n>.md` — one worker brief (`<n>` = 1, 2, …), written once work may start (`docs/specs/dev-flow.md` chapter 4): line numbers, functions, tests.
 - Notes and briefs are not in the registry; find them by name. A child slice that shares the parent's todo also shares the parent's notes, and names its briefs with its own `id`.
 - `tasks/done/<id>.md` — self-contained record once MERGED (概要 / branch / commits / PR / 検証結果).
 - `tasks/evidence/<id>/` — evidence recorded by `scripts/verify.sh` (`index.md`, full logs, attachments), shared by all worktrees. Never edit it by hand; `.evidence/<id>/` in a worktree is a copy for reviewers.
@@ -31,7 +31,7 @@
 
 ## Lifecycle
 
-1. Plan approved → quote the approval in the notes, add a `planned` or `in_progress` line.
+1. Write the `承認の一覧` line in the notes during plan review, and quote the approval if one is needed. Once work may start (`docs/specs/dev-flow.md` chapter 4), add a `planned` or `in_progress` line.
 2. Branch cut → `in_progress` + `branch`. PR opened → `review` + `pr`. Stuck → `blocked` + the reason in `note`.
 3. MERGED → write `tasks/done/<id>.md` with the full plan and notes and reopen it to check, then set `done` in the registry, then remove the todo and notes unless another unfinished line points at that todo, remove the task's own briefs, and set `todo` to `null` (`land-task` skill).
 

@@ -5,7 +5,7 @@ See: @AGENTS.md
 ## Workflow phases
 
 1. **Plan** — 非自明な変更は `planner` subagent または Plan Mode (`plan-mode` skill) で計画し、計画を `tasks/{id}-todo.md`、調べと採否を `tasks/{id}-notes.md` に分けて残し、`tasks/tasks.jsonl` に状態行を追記する (`planned`/`in_progress`)。
-2. **Plan review** — 実装の前に、上位モデルの planner レビュー (判断の当否・事実誤認・抜け) → `/tacit-review plan=tasks/{id}-todo.md` の 2 段を回す。**定常工程で省略しない** (`plan-mode` skill の skip 条件に当たる軽微な変更を除く)。指摘は裏取りしてから採否を決め、結論と棄却理由を記録 (`tasks/{id}-notes.md`) に書き、その結果込みで plan の承認を求める (`.claude/rules/model-roles.md`)。
+2. **Plan review** — 実装の前に、上位モデルの planner レビュー (判断の当否・事実誤認・抜け) → `/tacit-review plan=tasks/{id}-todo.md` の 2 段を回す。**定常工程で省略しない** (`plan-mode` skill の skip 条件に当たる軽微な変更を除く)。指摘は裏取りしてから採否を決め、結論と棄却理由を記録 (`tasks/{id}-notes.md`) に書く。着手してよい時と、人間の承認が要る計画は `docs/specs/dev-flow.md` の 4 章 (`.claude/rules/model-roles.md`)。
 3. **Implement** — `tdd` skill に従い、失敗するテスト → 最小実装 → リファクタの順で進める。
 4. **Verify** — lint / typecheck / test を通す (`stop-check.sh` が強制)。commit した後、PR の前とレビューの直しの後に、変えた振る舞いを実際に動かして `verify` skill で証拠を残す。
 5. **Commit** — `.claude/rules/git.md` に従う。`main` への直接コミットと `--no-verify` は `git-guard.sh` がブロックする。PR レビュー対応は `/fix-review`。指摘ゼロまで自動で回すなら `/review-cycle`、暗黙の前提を洗うなら `/tacit-review`。

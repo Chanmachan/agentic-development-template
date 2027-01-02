@@ -33,7 +33,13 @@
 
 1. **棚卸し (読むだけ)** — 既存の AI 設定 (`CLAUDE.md` / `AGENTS.md` / `.claude/` / `.cursor/` / `.codex/`)、git hooks、CI、`.gitignore`、言語・パッケージマネージャ・lint / typecheck / test のコマンド、ブランチとコミットの規約。
 2. **計画** — 上の表をこのプロジェクト用に埋め、部品ごとに共有か個人かを決めて `tasks/<id>-todo.md` に書く。棚卸しで分かった事実は `tasks/<id>-notes.md` に分ける。テンプレートから何を持ち込み、何を持ち込まないかもここで決める。承認を得るまでファイルを変更しない。
-3. **持ち込む** — 必要な部品だけを持ち込む。言語依存の部分 (`post-lint.sh` のコマンドと、stop hook・lefthook・CI が共に呼ぶ `scripts/check.sh` の検査コマンド) は、このプロジェクトのツールチェーンに合わせる。hook を持ち込むなら `scripts/check.sh` と、`scripts/lib/` の `protected.sh`・`shell-scan.sh`・`verify-gate.sh` も持ち込む (`scripts/lib/` が無いと、守りの hook がシェルのコマンドと編集を全部止める)。`scripts/verify.sh` と `scripts/ci-detect-code-changes.sh` も要る (証拠の門が呼ぶ)。`verify.sh` は `scripts/sync-tasks.sh`・`python3`・台帳の行を使う。hook は先に作業中のリポジトリの `scripts/check.sh` を探すので、同じ名前の別のスクリプトが既にあれば、それを `worktree` という引数で呼んでしまう。持ち込む前に確かめる。既存の規約 (コミットの prefix、ブランチ名) とぶつかる部分は既存側に合わせる。
+3. **持ち込む** — 必要な部品だけを持ち込む。言語依存の部分 (`post-lint.sh` のコマンドと、stop hook・lefthook・CI が共に呼ぶ `scripts/check.sh` の検査コマンド) は、このプロジェクトのツールチェーンに合わせる。hook を持ち込むなら、次も持ち込む。
+   - `scripts/check.sh` と、`scripts/lib/` の `protected.sh`・`shell-scan.sh`・`verify-gate.sh`。`scripts/lib/` が無いと、守りの hook がシェルのコマンドと編集を全部止める
+   - `scripts/verify.sh` と `scripts/ci-detect-code-changes.sh`。証拠の門が呼ぶ。`verify.sh` は `scripts/sync-tasks.sh`・`python3`・台帳の行を使う
+   - `scripts/check-push.sh`。`git-guard` が push のたびに呼び、無ければ push を止める。あわせて、公開しない固有名の一覧 `tasks/reference/private-names.txt` を分岐元に作る。公開の repo では、一覧が無いと push が止まる (README の「Check before a push」)
+   - `/land-task` と承認の決まりを使うなら、`docs/specs/dev-flow.md`・`scripts/lib/merge-approver.sh`・`.claude/merge-approver.conf`。個人オーバーレイでは `origin/main` にこれらの版が無いので、push 前の検査は手元の版を使い、merge の承認者は `human` のままになる
+
+   hook は先に作業中のリポジトリの `scripts/check.sh` を探すので、同じ名前の別のスクリプトが既にあれば、それを `worktree` という引数で呼んでしまう。持ち込む前に確かめる。既存の規約 (コミットの prefix、ブランチ名) とぶつかる部分は既存側に合わせる。
 4. **個人分を除外する** — `.git/info/exclude` に追記し、`git check-ignore -v <path>` で効いていることを、`git status --porcelain` が空であることを確かめる。
 5. **worktree に対応する** — 未追跡のファイルは新しい worktree に現れない。`tasks/` のような共有したい個人ディレクトリは symlink する。gitignored のファイルをコピーしたいなら `.worktreeinclude` (`.gitignore` と同じ書式) を使い、`.worktreeinclude` 自体も exclude する。
 6. **検証** — hook はテンプレートの `tests/` を流用できる範囲でテストする。新しいセッションを起動し、`/context` で rules・skills が載っていることを確かめる。最後に `git status --porcelain` が空であること、PR 本文やコミットに個人ハーネスの言及が無いことを確かめる。
